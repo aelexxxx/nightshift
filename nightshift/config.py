@@ -94,8 +94,22 @@ class Settings:
         return bool(self.github_token)
 
 
+# Schlüssel enthalten nie Leerraum; beim Kopieren aus einem umgebrochenen Terminal rutschen aber Zeilenumbrüche hinein
+SECRET_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "KIMI_API_TOKEN", "ZANDER_TOKEN", "GITHUB_TOKEN")
+
+
+def clean_secrets() -> None:
+    """Leerraum aus Schlüsseln in os.environ entfernen (auch für den Agent-SDK-Prozess, der sie direkt liest)."""
+    for key in SECRET_KEYS:
+        value = os.environ.get(key)
+        if value and "".join(value.split()) != value:
+            os.environ[key] = "".join(value.split())
+            print(f"[warn] {key} enthielt Leerzeichen oder Zeilenumbrüche; entfernt")
+
+
 def load_settings() -> Settings:
     load_dotenv(REPO_ROOT / ".env")
+    clean_secrets()
     e = os.environ.get
     return Settings(
         anthropic_api_key=e("ANTHROPIC_API_KEY", ""),

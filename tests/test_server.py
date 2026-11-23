@@ -146,3 +146,29 @@ class FallbackRunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SchedulerStartTest(unittest.TestCase):
+    def test_restart_after_slot_skips_today(self):
+        from datetime import datetime
+        from nightshift import scheduler
+        settings = Settings(run_at="02:00")
+        companies = [Path("/x/ergodicity"), Path("/x/zander-mi")]
+        with mock.patch.object(scheduler, "list_companies", lambda: companies), \
+                mock.patch.dict(os.environ, {"NIGHTSHIFT_CATCH_UP": ""}):
+            evening = scheduler.missed_today(settings, datetime(2026, 11, 23, 23, 49))
+            self.assertEqual(evening, {("ergodicity", "2026-11-23"), ("zander-mi", "2026-11-23")})
+            between = scheduler.missed_today(settings, datetime(2026, 11, 24, 2, 10))
+            self.assertEqual(between, {("ergodicity", "2026-11-24")})   # zander-mi kommt um 02:20 noch dran
+            self.assertEqual(scheduler.missed_today(settings, datetime(2026, 11, 24, 0, 30)), set())
+            with mock.patch.dict(os.environ, {"NIGHTSHIFT_CATCH_UP": "1"}):
+                self.assertEqual(scheduler.missed_today(settings, datetime(2026, 11, 23, 23, 49)), set())
+
+
+class SecretCleanupTest(unittest.TestCase):
+    def test_wrapped_token_is_joined(self):
+        from nightshift.config import clean_secrets
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-abc\n def", "ZANDER_TOKEN": "zt_ok"}):
+            clean_secrets()
+            self.assertEqual(os.environ["CLAUDE_CODE_OAUTH_TOKEN"], "sk-ant-oat01-abcdef")
+            self.assertEqual(os.environ["ZANDER_TOKEN"], "zt_ok")

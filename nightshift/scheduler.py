@@ -5,6 +5,7 @@ the daemon is the zero-setup alternative."""
 from __future__ import annotations
 
 import asyncio
+import os
 import traceback
 from datetime import date, datetime, timedelta
 
@@ -23,10 +24,22 @@ def _target_time(settings: Settings, index: int, day: date) -> datetime:
             + timedelta(minutes=STAGGER_MIN * index))
 
 
+def missed_today(settings: Settings, now: datetime) -> set[tuple[str, str]]:
+    """Runs whose slot already passed today when the daemon starts. They are skipped (next run tomorrow), so a
+    restart or deploy in the evening does not start every company at once. NIGHTSHIFT_CATCH_UP=1 runs them now."""
+    if os.environ.get("NIGHTSHIFT_CATCH_UP", "").strip().lower() in ("1", "true", "ja", "yes"):
+        return set()
+    today = now.date()
+    return {(path.name, today.isoformat()) for index, path in enumerate(list_companies())
+            if now >= _target_time(settings, index, today)}
+
+
 async def daemon(settings: Settings) -> None:
     print(f"nightshift daemon started — nightly runs at {settings.run_at}, "
           f"{STAGGER_MIN} min stagger. Ctrl-C to stop.")
-    done: set[tuple[str, str]] = set()
+    done: set[tuple[str, str]] = missed_today(settings, datetime.now())
+    if done:
+        print("today's slot already passed, next run tomorrow: " + ", ".join(sorted(s for s, _ in done)))
 
     while True:
         now = datetime.now()
