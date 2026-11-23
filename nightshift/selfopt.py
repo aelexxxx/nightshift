@@ -42,8 +42,10 @@ def _extract_json(text: str) -> dict:
     return {}
 
 
-async def reflect(settings: Settings, company: Company, journal_file: Path) -> dict:
-    """Run the reflection pass. Returns {} on any failure — never blocks the run."""
+async def reflect(settings: Settings, company: Company, journal_file: Path, env: dict | None = None) -> dict:
+    """Run the reflection pass. Returns {} on any failure — never blocks the run.
+
+    `env`: lief die Nacht über den Kimi-Rückfall, läuft die Reflexion dort auch (Settings.fallback_env)."""
     system = (PROMPTS_DIR / "self_optimization.md").read_text(encoding="utf-8")
     current_overrides = _tail(company.overrides_file, MAX_OVERRIDE_CHARS)
     kpis = _tail(company.path / "kpis.csv", 3000)
@@ -70,6 +72,8 @@ Mission: {company.mission}
 Grade tonight's run and produce the JSON object described in your instructions."""
 
     model = os.environ.get("NIGHTSHIFT_REFLECT_MODEL", "") or company.model or settings.model
+    if env:
+        model = settings.fallback_model
     options = ClaudeAgentOptions(
         system_prompt=system,
         model=model,
@@ -77,6 +81,7 @@ Grade tonight's run and produce the JSON object described in your instructions."
         allowed_tools=[],
         cwd=str(company.path),
         setting_sources=[],
+        env=env or {},
     )
 
     try:

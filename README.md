@@ -38,7 +38,9 @@ Autonomy is enforced in *code*, not by trusting prompts:
 - **Daily caps** for emails and tweets, checked inside the tools.
 - **Suppression list**: one opt-out and an address can never be emailed again.
 - **Autonomy modes**: `full` (sends directly) or `draft` (everything outbound
-  waits in `outbox/pending/` for your approval).
+  waits in `outbox/pending/` for your approval). New companies start in `draft`.
+- **Company mode**: `firma` (a business) or `interesse` (a personal interest
+  project: build, learn, write; no sales or outreach).
 - **Kill switch**: `nightshift pause <slug>` (or drop a `PAUSED` file).
 - **Audit trail**: every send/post is logged to `outbox/`, every run to
   `journal/`, every dollar to `ledger.json`.
@@ -64,8 +66,9 @@ nightshift run acme         # one supervised night, watch it work
 nightshift daemon           # then let it run every night
 ```
 
-Tip for the first nights: set `autonomy: draft` in company.yaml and review
-`outbox/pending/` each morning. Switch to `full` once you trust its taste.
+New companies start with `autonomy: draft`: review `outbox/pending/` each
+morning and switch to `full` in company.yaml (or from Zander) once you trust its
+taste.
 
 ### Model auth (pick one)
 
@@ -73,6 +76,12 @@ Tip for the first nights: set `autonomy: draft` in company.yaml and review
 - **Claude Pro/Max subscription** (no extra cost): run `claude setup-token`
   once (requires the Claude Code CLI), put the result in
   `CLAUDE_CODE_OAUTH_TOKEN`.
+
+**Fallback when the subscription runs dry:** with `CLAUDE_CODE_OAUTH_TOKEN` plus `KIMI_API_TOKEN`, a night that
+hits the Claude usage limit (rate-limit event, `rate_limit`/`billing_error`, HTTP 429) is continued on Kimi through
+Moonshot's Anthropic-compatible endpoint (`KIMI_ANTHROPIC_BASE_URL`, model `NIGHTSHIFT_FALLBACK_MODEL`, default
+`kimi-k3.1-pro`). The second attempt is told to resume from STATE.md and today's journal. Subscription runs only
+record a cost *equivalent*; just API and Kimi spend counts against `monthly_budget_usd`.
 
 ### Channel credentials (all optional — unconfigured channels are disabled)
 
@@ -162,6 +171,53 @@ Copy `mcp.json.example` → `mcp.json` (repo-wide) or put an `mcp.json` inside a
 company folder (company-specific). Any stdio or HTTP MCP server appears as
 tools to the CEO automatically — Stripe, Notion, Slack, analytics, databases,
 whatever exists in the MCP ecosystem. Details in `docs/EXTENDING.md`.
+
+## Reporting to Zander (optional)
+
+[Zander](../Zander) is Alex's personal knowledge system. When connected, every
+company reports there and can be steered from Zander's dashboard or Telegram.
+Without the three variables below nightshift behaves exactly as before, and if
+Zander is unreachable a run continues normally (warnings only).
+
+1. In Zander: **Agenten → Agent verbinden**, slug `nightshift`. Copy the key
+   (shown once; scopes `agent`, `mcp`, `ingest`, `lesen`).
+2. In `.env`:
+
+   ```
+   ZANDER_URL=https://zander.example.org
+   ZANDER_TOKEN=<key>
+   ZANDER_AGENT=nightshift
+   ```
+
+3. Optional, to let the CEO read Alex's knowledge base: copy the `zander` entry
+   from `mcp.json.example` into `mcp.json` (same key, URL ending in `/mcp`).
+
+Each company appears in Zander as `nightshift/<company-slug>`. Per run:
+
+- **Before**: a heartbeat fetches the controls set in Zander. *Paused* → the run
+  is skipped. *Daily budget used up* → skipped. *Autonomy* `draft`/`full` set in
+  Zander → overrides `company.yaml` for this run.
+- **Directives**: open tasks given in Zander are claimed and added to tonight's
+  prompt as `[zander-task <id>]`; the Morning Report should answer each by id.
+- **After**: the Morning Report, cost, turns and self-grade are sent as the run
+  report. Zander stores it as a source and extracts facts and tasks from it; the
+  claimed tasks are marked done (or failed if the run crashed).
+
+If a Zander project has exactly the company's name, the agent and its reports
+are linked to it. Code: `nightshift/zander_client.py` (stdlib only), tests:
+`python -m unittest tests.test_zander`.
+
+## Running on a server (Docker / Coolify)
+
+The repo ships a `Dockerfile`: Python 3.12, git, Node.js, a non-root user (the Agent SDK refuses
+`bypassPermissions` as root) and `scripts/docker-start.sh`, which copies new company folders from the repo to
+`/data/companies` on first start and then runs `nightshift daemon`.
+
+In Coolify: new application from this repo, build pack *Dockerfile*, **no domain** (nothing listens), healthcheck
+off, **persistent storage `/data`**. Environment: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`),
+`KIMI_API_TOKEN`, `NIGHTSHIFT_MODEL`, `NIGHTSHIFT_RUN_AT`, `ZANDER_URL`, `ZANDER_TOKEN`, `ZANDER_AGENT=nightshift`.
+With `ZANDER_URL`/`ZANDER_TOKEN` set, Zander's MCP server is added automatically (no `mcp.json` with a key needed).
+A supervised first night: Coolify → Terminal → `nightshift run <slug>`.
 
 ## Costs
 

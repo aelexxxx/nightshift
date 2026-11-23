@@ -1,0 +1,128 @@
+"""Tests für die Zander-Anbindung (lokaler HTTP-Server, kein Netz, kein SDK).
+
+Run:  python -m unittest tests.test_zander
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from nightshift.zander_client import ZanderClient, summary_of, tasks_block  # noqa: E402
+
+
+class _Handler(BaseHTTPRequestHandler):
+    calls: list = []
+    responses: dict = {}
+
+    def do_POST(self):  # noqa: N802 – Name von BaseHTTPRequestHandler
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        type(self).calls.append({"path": self.path, "body": body, "auth": self.headers.get("Authorization")})
+        status, payload = type(self).responses.get(self.path, (200, {}))
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):  # still
+        pass
+
+
+class ZanderClientTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), _Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        _Handler.calls = []
+        _Handler.responses = {}
+        self._env = {k: os.environ.get(k) for k in ("ZANDER_URL", "ZANDER_TOKEN", "ZANDER_AGENT")}
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def client(self, company="Meine Firma!"):
+        os.environ["ZANDER_URL"] = self.url + "/"
+        os.environ["ZANDER_TOKEN"] = "t" * 40
+        os.environ["ZANDER_AGENT"] = "nightshift"
+        return ZanderClient.from_env(company)
+
+    def test_from_env_needs_url_and_token(self):
+        os.environ.pop("ZANDER_URL", None)
+        os.environ.pop("ZANDER_TOKEN", None)
+        self.assertIsNone(ZanderClient.from_env("x"))
+        os.environ["ZANDER_URL"] = "ftp://example.org"
+        os.environ["ZANDER_TOKEN"] = "t" * 40
+        self.assertIsNone(ZanderClient.from_env("x"))
+
+    def test_agent_slug_per_company(self):
+        c = self.client("Meine Firma!")
+        self.assertEqual(c.agent, "nightshift/meine-firma")
+        self.assertEqual(c.url, self.url)
+
+    def test_heartbeat_sends_agent_and_returns_control(self):
+        _Handler.responses["/api/agents/heartbeat"] = (200, {"paused": True, "autonomy": "draft"})
+        c = self.client()
+        res = c.heartbeat("laeuft", current_task="Nachtlauf", autonomy="full", meta={"company": "x"})
+        self.assertTrue(res["paused"])
+        call = _Handler.calls[-1]
+        self.assertEqual(call["path"], "/api/agents/heartbeat")
+        self.assertEqual(call["body"]["agent"], "nightshift/meine-firma")
+        self.assertEqual(call["body"]["status"], "laeuft")
+        self.assertEqual(call["auth"], "Bearer " + "t" * 40)
+
+    def test_run_report_and_tasks(self):
+        _Handler.responses["/api/agents/runs"] = (201, {"run_id": 7})
+        _Handler.responses["/api/agents/tasks/claim"] = (200, {"tasks": [{"id": 3, "directive": "Kosten ausweisen", "project": {"id": 1, "title": "Nightshift"}}, {"id": None}]})
+        c = self.client()
+        self.assertEqual(c.start_run(external_id="firma:2026-01-01", title="Nachtlauf"), 7)
+        tasks = c.claim_tasks()
+        self.assertEqual([t["id"] for t in tasks], [3])
+        c.report(run_id=7, external_id="firma:2026-01-01", summary="ok", report="# Bericht", cost_usd=0.123456, turns=5, grade="8")
+        body = _Handler.calls[-1]["body"]
+        self.assertEqual(body["run_id"], 7)
+        self.assertEqual(body["cost_usd"], 0.1235)
+        self.assertEqual(body["grade"], 8.0)
+        c.task_done(3, result="erledigt", run_id=7)
+        self.assertEqual(_Handler.calls[-1]["path"], "/api/agents/tasks/3/done")
+
+    def test_errors_never_raise(self):
+        _Handler.responses["/api/agents/heartbeat"] = (403, {"error": "Agent passt nicht zum Token"})
+        c = self.client()
+        self.assertEqual(c.heartbeat(), {})
+        os.environ["ZANDER_URL"] = "http://127.0.0.1:9"  # nichts lauscht
+        dead = ZanderClient.from_env("x")
+        self.assertEqual(dead.claim_tasks(), [])
+        self.assertIsNone(dead.start_run(external_id="a", title="b"))
+
+    def test_prompt_block_and_summary(self):
+        block = tasks_block([{"id": 3, "directive": "Bitte\nKosten   ausweisen", "project": {"title": "Nightshift"}}])
+        self.assertIn("[zander-task 3] Bitte Kosten ausweisen (project: Nightshift)", block)
+        self.assertEqual(tasks_block([]), "")
+        self.assertEqual(summary_of("# Morning Report\n\n- Tests erweitert\n- Fehler behoben\n- Rest"), "Morning Report Tests erweitert Fehler behoben")
+        self.assertEqual(summary_of("x", {"summary": "Reflexion"}), "Reflexion")
+
+
+if __name__ == "__main__":
+    unittest.main()

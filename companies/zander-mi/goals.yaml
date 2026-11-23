@@ -1,0 +1,11 @@
+# Ziele (Metriken passend zu log_kpi und company.yaml kpis)
+north_star: "Zander besser machen und Mi als Produkt klären"
+review_day: sunday
+
+goals:
+  - metric: vorschlaege
+    target: 8
+    by: 2026-12-31
+  - metric: spezifikationen
+    target: 4
+    by: 2026-12-31

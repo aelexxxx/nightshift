@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from datetime import date, datetime
@@ -11,6 +12,7 @@ from claude_agent_sdk import ClaudeAgentOptions, query
 
 from . import goals as goals_mod
 from . import reporting, selfopt
+from .zander_client import ZanderClient, summary_of, tasks_block
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
 from .ledger import Ledger
@@ -29,7 +31,71 @@ def _load_external_mcp_servers(company: Company) -> dict:
             except json.JSONDecodeError as e:
                 print(f"[warn] Skipping invalid {f}: {e}")
     servers.pop("_comment", None)
+    zander = zander_mcp_server()
+    if zander and "zander" not in servers:
+        servers["zander"] = zander
     return servers
+
+
+def zander_mcp_server() -> dict | None:
+    """Zanders MCP-Zugang aus ZANDER_URL/ZANDER_TOKEN, damit auf dem Server keine mcp.json mit Schlüssel nötig ist."""
+    url = os.environ.get("ZANDER_URL", "").strip().rstrip("/")
+    token = os.environ.get("ZANDER_TOKEN", "").strip()
+    if not url.startswith(("https://", "http://")) or not token:
+        return None
+    return {"type": "http", "url": f"{url}/mcp", "headers": {"Authorization": f"Bearer {token}"}}
+
+
+LIMIT_ERRORS = ("rate_limit", "billing_error")
+
+
+def hits_limit(message) -> str:
+    """Grund, wenn diese Nachricht des Agent SDK zeigt, dass das Modell-Kontingent erschöpft ist, sonst ''."""
+    kind = type(message).__name__
+    if kind == "RateLimitEvent":
+        info = getattr(message, "rate_limit_info", None)
+        if getattr(info, "status", "") == "rejected":
+            return f"Limit erreicht ({getattr(info, 'rate_limit_type', None) or 'unbekannt'})"
+    elif kind == "AssistantMessage" and getattr(message, "error", None) in LIMIT_ERRORS:
+        return f"Modellfehler: {message.error}"
+    elif kind == "ResultMessage" and getattr(message, "is_error", False):
+        text = str(getattr(message, "result", "") or "").lower()
+        if getattr(message, "api_error_status", None) == 429 or "limit" in text:
+            return "Limit erreicht (Ergebnis)"
+    return ""
+
+
+async def run_agent(prompt: str, options, verbose: bool = True) -> dict:
+    """Eine Agent-Sitzung. -> {final_text, cost_usd, turns, transcript, limit}. `limit` ist ein Grund oder ''."""
+    out = {"final_text": "", "cost_usd": 0.0, "turns": 0, "transcript": [], "limit": ""}
+    async for message in query(prompt=prompt, options=options):
+        kind = type(message).__name__
+        reason = hits_limit(message)
+        if reason and not out["limit"]:
+            out["limit"] = reason
+            if verbose:
+                print(f"[limit] {reason}")
+        if kind == "AssistantMessage":
+            for block in getattr(message, "content", []) or []:
+                text = getattr(block, "text", None)
+                if text:
+                    out["transcript"].append(text)
+                    if verbose:
+                        print(text)
+                name = getattr(block, "name", None)
+                if name and not text:
+                    out["transcript"].append(f"[tool: {name}]")
+                    if verbose:
+                        print(f"  → {name}")
+        elif kind == "ResultMessage":
+            out["final_text"] = getattr(message, "result", "") or ""
+            out["cost_usd"] = float(getattr(message, "total_cost_usd", 0) or 0)
+            out["turns"] = int(getattr(message, "num_turns", 0) or 0)
+    return out
+
+
+FALLBACK_NOTE = ("\n\nNote: an earlier attempt tonight stopped because the primary model hit its usage limit. "
+                 "Read STATE.md and today's journal first and continue from there instead of starting over.")
 
 
 def _system_prompt(settings: Settings, company: Company, ledger: Ledger) -> str:
@@ -52,6 +118,7 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger) -> str:
 - Name: {company.name}
 - Mission: {company.mission or '(see IDEA.md)'}
 - Autonomy: {company.autonomy} ({'you act directly' if company.autonomy == 'full' else 'outbound messages are queued for human approval'})
+- Mode: {company.mode} ({'a personal interest project, not a business: no sales, no outreach, no ads; build, learn, write, and record what you learned' if company.mode == 'interesse' else 'a business: revenue and customers matter'})
 - Cold outreach allowed: {'yes' if company.cold_outreach else 'NO — only contact people with an existing relationship, inbound interest, or explicit opt-in'}
 - Enabled channels: {', '.join(channels) or 'none (work internally, queue drafts)'}
 - KPIs to track: {', '.join(company.kpis) or 'define sensible KPIs yourself and log them'}
@@ -100,6 +167,20 @@ async def run_night(company_path: Path, settings: Settings,
 
     if company.paused:
         return {"skipped": f"{company.slug} is paused (PAUSED file present)."}
+
+    # Zander (optional): Steuerung abholen. Pausiert dort -> kein Lauf; Autonomie dort gesetzt -> gilt für heute.
+    zander = ZanderClient.from_env(company.slug)
+    zander_tasks: list[dict] = []
+    if zander:
+        control = zander.heartbeat("bereit", name=f"Nightshift: {company.name}", project=company.name,
+                                   autonomy=company.autonomy, meta={"company": company.slug, "mode": company.mode})
+        if control.get("paused"):
+            return {"skipped": f"{company.slug} is paused in Zander."}
+        budget = control.get("budget_usd_tag")
+        if budget and float(control.get("verbraucht_usd_tag") or 0) >= float(budget):
+            return {"skipped": f"{company.slug}: daily budget set in Zander is used up."}
+        if control.get("autonomy") in ("draft", "full"):
+            company.autonomy = control["autonomy"]
     if not ledger.budget_ok():
         reporting.send_alert(settings, company,
                              f"Monthly budget exhausted "
@@ -134,6 +215,9 @@ async def run_night(company_path: Path, settings: Settings,
 
     extra = (f"\nAdditional directive from the owner (do this first): {extra_task}"
              if extra_task else "")
+    if zander and ledger.budget_ok():
+        zander_tasks = zander.claim_tasks(5)
+        extra += tasks_block(zander_tasks)
     weekly_file = PROMPTS_DIR / "weekly_review.md"
     if goals_mod.is_review_day(company) and weekly_file.exists():
         prompt = weekly_file.read_text(encoding="utf-8").format(
@@ -142,30 +226,47 @@ async def run_night(company_path: Path, settings: Settings,
         prompt = NIGHTLY_PROMPT.format(name=company.name, today=today, extra=extra)
 
     started = datetime.now()
-    final_text = ""
-    cost_usd = 0.0
-    num_turns = 0
     transcript: list[str] = []
+    external_id = f"{company.slug}:{today}"
+    run_id = None
+    if zander:
+        run_id = zander.start_run(external_id=external_id, title=f"Nachtlauf {company.name} {today}",
+                                  meta={"autonomy": company.autonomy, "tasks": [t["id"] for t in zander_tasks]})
+        zander.heartbeat("laeuft", current_task=f"Nachtlauf {today}", autonomy=company.autonomy)
 
-    async for message in query(prompt=prompt, options=options):
-        kind = type(message).__name__
-        if kind == "AssistantMessage":
-            for block in getattr(message, "content", []) or []:
-                text = getattr(block, "text", None)
-                if text:
-                    transcript.append(text)
-                    if verbose:
-                        print(text)
-                name = getattr(block, "name", None)
-                if name and not text:
-                    transcript.append(f"[tool: {name}]")
-                    if verbose:
-                        print(f"  → {name}")
-        elif kind == "ResultMessage":
-            final_text = getattr(message, "result", "") or ""
-            cost_usd = float(getattr(message, "total_cost_usd", 0) or 0)
-            num_turns = int(getattr(message, "num_turns", 0) or 0)
+    access = "abo" if settings.subscription else "api"
+    reflect_env: dict | None = None
+    try:
+        result = await run_agent(prompt, options, verbose)
+        transcript += result["transcript"]
+        if result["limit"] and settings.fallback_ready:
+            # Abo-Limit erreicht: dieselbe Nacht über Kimi fortsetzen
+            print(f"[fallback] {result['limit']} → weiter mit {settings.fallback_model} (Kimi)")
+            transcript.append(f"[fallback: {result['limit']} → {settings.fallback_model}]")
+            fallback_env = {**env, **settings.fallback_env()}
+            fallback = dataclasses.replace(options, model=settings.fallback_model, env=fallback_env)
+            first_cost = result["cost_usd"] if not settings.subscription else 0.0
+            result = await run_agent(prompt + FALLBACK_NOTE, fallback, verbose)
+            transcript += result["transcript"]
+            result["cost_usd"] += first_cost
+            access, reflect_env = "kimi", settings.fallback_env()
+        elif result["limit"]:
+            raise RuntimeError(f"{result['limit']}; kein Rückfall eingerichtet (KIMI_API_TOKEN fehlt)")
+    except Exception as exc:
+        if zander:  # Zander erfährt vom Abbruch; die Aufträge gehen als fehlgeschlagen zurück
+            zander.report(run_id=run_id, external_id=external_id, status="fehler",
+                          title=f"Nachtlauf {company.name} {today}",
+                          summary=f"Abgebrochen: {type(exc).__name__}: {exc}"[:600],
+                          report="\n\n".join(transcript)[-20000:], meta={"company": company.slug})
+            for t in zander_tasks:
+                zander.task_done(t["id"], status="fehler", result="Nachtlauf abgebrochen", run_id=run_id)
+            zander.heartbeat("fehler", current_task="")
+        raise
 
+    final_text, num_turns = result["final_text"], result["turns"]
+    # Mit dem Abo ist der Betrag nur ein Gegenwert: er zählt nicht gegen monthly_budget_usd
+    equivalent = result["cost_usd"]
+    cost_usd = 0.0 if access == "abo" else equivalent
     ledger.record_cost(cost_usd)
 
     # Raw transcript for debugging
@@ -181,7 +282,7 @@ async def run_night(company_path: Path, settings: Settings,
             f"entry. Final message:\n\n{final_text}\n", encoding="utf-8")
 
     # Self-optimization pass (separate cheap call, no tools)
-    reflection = await selfopt.reflect(settings, company, journal_file)
+    reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env)
 
     duration_min = (datetime.now() - started).total_seconds() / 60
     run_meta = {
@@ -191,8 +292,17 @@ async def run_night(company_path: Path, settings: Settings,
         "turns": num_turns,
         "duration_min": round(duration_min, 1),
         "grade": reflection.get("grade"),
+        "zugang": access,
+        "gegenwert_usd": round(equivalent, 4) if access == "abo" else None,
         "ledger": ledger.status(),
     }
 
     reporting.send_morning_report(settings, company, final_text, run_meta, reflection)
+    if zander:
+        zander.report(run_id=run_id, external_id=external_id, status="fertig", title=f"Nachtlauf {company.name} {today}",
+                      summary=summary_of(final_text, reflection), report=final_text, cost_usd=cost_usd,
+                      turns=num_turns, grade=reflection.get("grade"), meta=run_meta)
+        for t in zander_tasks:
+            zander.task_done(t["id"], result="Im Nachtlauf bearbeitet, Ergebnis im Bericht.", run_id=run_id)
+        zander.heartbeat("bereit", current_task="")
     return run_meta

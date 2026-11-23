@@ -50,7 +50,8 @@ def cmd_run(args) -> int:
     from .engine import run_night
     settings = load_settings()
     if not settings.has_model_auth:
-        print("No model auth found. Set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in .env")
+        print("No model auth found. Set ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, "
+              "or KIMI_API_TOKEN in .env")
         return 1
     path = COMPANIES_DIR / args.slug
     if not (path / "company.yaml").exists():
@@ -65,7 +66,8 @@ def cmd_daemon(_args) -> int:
     from .scheduler import daemon
     settings = load_settings()
     if not settings.has_model_auth:
-        print("No model auth found. Set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN in .env")
+        print("No model auth found. Set ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, "
+              "or KIMI_API_TOKEN in .env")
         return 1
     try:
         asyncio.run(daemon(settings))
@@ -139,10 +141,18 @@ def cmd_goals(args) -> int:
 
 def cmd_doctor(_args) -> int:
     settings = load_settings()
+    if settings.harness == "claude-agent-sdk":
+        harness_ok = bool(settings.anthropic_api_key or settings.claude_oauth_token)
+    elif settings.harness == "kimi":
+        harness_ok = bool(settings.kimi_api_token)
+    else:
+        harness_ok = False
     checks = [
-        ("Model auth (API key or OAuth token)", settings.has_model_auth),
+        ("Model auth (matches selected harness)", harness_ok),
+        (f"Harness '{settings.harness}' supported", settings.harness in ("claude-agent-sdk", "kimi")),
         ("Node.js ≥ 18 (required by the Agent SDK runtime)",
          shutil.which("node") is not None),
+        ("Kimi fallback when the Claude subscription hits its limit (KIMI_API_TOKEN)", settings.fallback_ready),
         ("Owner email set", bool(settings.owner_email)),
         ("Email channel (SMTP)", settings.email_configured),
         ("Email inbox (IMAP)", settings.imap_configured),
@@ -153,10 +163,10 @@ def cmd_doctor(_args) -> int:
     ok = True
     for label, passed in checks:
         print(f"  {'✓' if passed else '✗'}  {label}")
-        if label.startswith(("Model auth", "Node.js", "Company template")) and not passed:
+        if label.startswith(("Model auth", "Harness", "Node.js", "Company template")) and not passed:
             ok = False
     print("\nRequired checks passed." if ok
-          else "\nFix the ✗ items marked required (model auth, Node.js, template).")
+          else "\nFix the ✗ items marked required (model auth, harness, Node.js, template).")
     print("Channels that are not configured are simply disabled for agents.")
     return 0 if ok else 1
 

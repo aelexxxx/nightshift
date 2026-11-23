@@ -15,7 +15,12 @@ monthly_budget_usd: 50    # model spend; runs are skipped once exhausted
 
 # "full"  → sends emails / posts tweets directly
 # "draft" → everything outbound is queued in outbox/pending for your approval
-autonomy: full
+# Start with draft; raise it to full here or from Zander (Agenten → Autonomie) once you trust the company.
+autonomy: draft
+
+# "firma"     → a business: revenue, customers, outreach within the rules below
+# "interesse" → a personal interest project: build, learn, write; no sales or outreach
+mode: firma
 
 # Cold outreach to strangers. Keep false unless you understand the legal
 # situation in your jurisdiction (GDPR/UWG in the EU is strict about this).

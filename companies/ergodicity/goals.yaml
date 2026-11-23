@@ -1,0 +1,11 @@
+# Ziele für den Lernpfad (Metriken passend zu log_kpi und company.yaml kpis)
+north_star: "Ergodicity Economics verstehen und anwenden"
+review_day: sunday
+
+goals:
+  - metric: notizen
+    target: 10
+    by: 2026-12-31
+  - metric: quellen_gelesen
+    target: 8
+    by: 2026-12-31

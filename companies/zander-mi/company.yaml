@@ -1,0 +1,48 @@
+# One file = one business. Everything the engine needs to know.
+name: Zander und Mi
+mission: >
+  Zander (persönliches Wissens- und Managementsystem) verbessern und daraus die Businessversion Mi entwickeln
+
+# Where morning reports go (empty → OWNER_EMAIL from .env)
+owner_email: ""
+
+# Model override for this company (empty → NIGHTSHIFT_MODEL from .env)
+model: ""
+
+# Hard limits — enforced in code, not by the model
+max_turns: 80            # per nightly run
+monthly_budget_usd: 30    # echtes Geld (API/Kimi); Abo-Läufe zählen nur als Gegenwert
+
+# "full"  → sends emails / posts tweets directly
+# "draft" → everything outbound is queued in outbox/pending for your approval
+# Start with draft; raise it to full here or from Zander (Agenten → Autonomie) once you trust the company.
+autonomy: draft
+
+# "firma"     → a business: revenue, customers, outreach within the rules below
+# "interesse" → a personal interest project: build, learn, write; no sales or outreach
+mode: interesse
+
+# Cold outreach to strangers. Keep false unless you understand the legal
+# situation in your jurisdiction (GDPR/UWG in the EU is strict about this).
+cold_outreach: false
+
+channels:
+  email:
+    enabled: false
+    daily_send_cap: 20
+  twitter:
+    enabled: false
+    daily_post_cap: 8
+  github:
+    enabled: false
+
+# Skills from skills/ linked to this company: "all" or a list, e.g.
+# skills: [copywriting, twitter-growth, experiment-design]
+skills: all
+
+# KPIs the CEO must track every night (log_kpi → kpis.csv)
+# Names must match goals.yaml metrics where goals exist.
+kpis:
+  - vorschlaege
+  - spezifikationen
+  - erkenntnisse_mi

@@ -10,9 +10,15 @@ import yaml
 from dotenv import load_dotenv
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-COMPANIES_DIR = REPO_ROOT / "companies"
+load_dotenv(REPO_ROOT / ".env")  # früh, damit NIGHTSHIFT_COMPANIES_DIR auch aus .env wirkt
+# Projekte liegen im Repo (lokal) oder auf einem eigenen Volume (Server: NIGHTSHIFT_COMPANIES_DIR=/data/companies).
+COMPANIES_DIR = Path(os.environ.get("NIGHTSHIFT_COMPANIES_DIR") or REPO_ROOT / "companies")
 PROMPTS_DIR = REPO_ROOT / "prompts"
-TEMPLATE_DIR = COMPANIES_DIR / "_template"
+TEMPLATE_DIR = REPO_ROOT / "companies" / "_template"
+
+# Rückfall, wenn das Claude-Abo sein Limit erreicht: Kimi über Moonshots Anthropic-kompatiblen Zugang
+KIMI_ANTHROPIC_BASE_URL = "https://api.moonshot.ai/anthropic"
+KIMI_FALLBACK_MODEL = "kimi-k3.1-pro"
 
 
 @dataclass
@@ -21,6 +27,11 @@ class Settings:
 
     anthropic_api_key: str = ""
     claude_oauth_token: str = ""
+    kimi_api_token: str = ""
+    kimi_base_url: str = "https://api.moonshot.cn/v1"
+    kimi_anthropic_base_url: str = KIMI_ANTHROPIC_BASE_URL
+    fallback_model: str = KIMI_FALLBACK_MODEL
+    harness: str = "claude-agent-sdk"
     model: str = "claude-sonnet-4-5"
     owner_email: str = ""
 
@@ -43,8 +54,27 @@ class Settings:
     run_at: str = "02:00"
 
     @property
+    def subscription(self) -> bool:
+        """Claude-Abo (OAuth-Token) ohne API-Schlüssel: Kosten sind nur ein Gegenwert, kein Geld."""
+        return bool(self.claude_oauth_token and not self.anthropic_api_key)
+
+    @property
+    def fallback_ready(self) -> bool:
+        """Kimi-Schlüssel da: bei erreichtem Claude-Limit läuft die Nacht über Kimi weiter."""
+        return bool(self.kimi_api_token and self.fallback_model)
+
+    def fallback_env(self) -> dict:
+        """Umgebung für den Agent-SDK-Prozess, die ihn statt an Claude an Kimi (Moonshot) schickt."""
+        m = self.fallback_model
+        return {"ANTHROPIC_BASE_URL": self.kimi_anthropic_base_url, "ANTHROPIC_AUTH_TOKEN": self.kimi_api_token,
+                "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
+                "ANTHROPIC_MODEL": m, "ANTHROPIC_DEFAULT_OPUS_MODEL": m, "ANTHROPIC_DEFAULT_SONNET_MODEL": m,
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": m, "CLAUDE_CODE_SUBAGENT_MODEL": m}
+
+    @property
     def has_model_auth(self) -> bool:
-        return bool(self.anthropic_api_key or self.claude_oauth_token)
+        return bool(self.anthropic_api_key or self.claude_oauth_token
+                    or self.kimi_api_token)
 
     @property
     def email_configured(self) -> bool:
@@ -70,6 +100,11 @@ def load_settings() -> Settings:
     return Settings(
         anthropic_api_key=e("ANTHROPIC_API_KEY", ""),
         claude_oauth_token=e("CLAUDE_CODE_OAUTH_TOKEN", ""),
+        kimi_api_token=e("KIMI_API_TOKEN", ""),
+        kimi_base_url=e("KIMI_BASE_URL", "https://api.moonshot.cn/v1"),
+        kimi_anthropic_base_url=e("KIMI_ANTHROPIC_BASE_URL", KIMI_ANTHROPIC_BASE_URL),
+        fallback_model=e("NIGHTSHIFT_FALLBACK_MODEL", KIMI_FALLBACK_MODEL),
+        harness=e("NIGHTSHIFT_HARNESS", "claude-agent-sdk"),
         model=e("NIGHTSHIFT_MODEL", "claude-sonnet-4-5"),
         owner_email=e("OWNER_EMAIL", ""),
         smtp_host=e("SMTP_HOST", "smtp.gmail.com"),
@@ -108,6 +143,7 @@ class Company:
     max_turns: int = 150
     monthly_budget_usd: float = 50.0
     autonomy: str = "full"             # "full" | "draft"
+    mode: str = "firma"                # "firma" (Geschäft) | "interesse" (eigenes Projekt, kein Vertrieb)
     cold_outreach: bool = False
     kpis: list[str] = field(default_factory=list)
     skills: str | list[str] = "all"
@@ -163,6 +199,7 @@ def load_company(path: Path) -> Company:
         max_turns=int(raw.get("max_turns", 150)),
         monthly_budget_usd=float(raw.get("monthly_budget_usd", 50)),
         autonomy=raw.get("autonomy", "full"),
+        mode="interesse" if str(raw.get("mode", "firma")).strip().lower() == "interesse" else "firma",
         cold_outreach=bool(raw.get("cold_outreach", False)),
         kpis=list(raw.get("kpis", []) or []),
         skills=raw.get("skills", "all") or "all",

@@ -1,0 +1,148 @@
+"""Betrieb auf dem Server: Kimi-Rückfall bei Abo-Limit, Zander-MCP aus der Umgebung, Kosten mit Abo.
+
+Run:  python -m unittest tests.test_server
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass, field
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from nightshift import engine  # noqa: E402
+from nightshift.config import TEMPLATE_DIR, Settings  # noqa: E402
+
+
+# Attrappen mit denselben Klassennamen wie im Agent SDK (engine prüft type(message).__name__)
+@dataclass
+class TextBlock:
+    text: str
+
+
+@dataclass
+class AssistantMessage:
+    content: list = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass
+class ResultMessage:
+    result: str = ""
+    total_cost_usd: float = 0.0
+    num_turns: int = 0
+    is_error: bool = False
+    api_error_status: int | None = None
+
+
+@dataclass
+class RateLimitInfo:
+    status: str
+    rate_limit_type: str | None = None
+
+
+@dataclass
+class RateLimitEvent:
+    rate_limit_info: RateLimitInfo
+
+
+class LimitDetectionTest(unittest.TestCase):
+    def test_signals(self):
+        self.assertTrue(engine.hits_limit(RateLimitEvent(RateLimitInfo("rejected", "five_hour"))))
+        self.assertFalse(engine.hits_limit(RateLimitEvent(RateLimitInfo("allowed_warning", "five_hour"))))
+        self.assertTrue(engine.hits_limit(AssistantMessage(error="rate_limit")))
+        self.assertFalse(engine.hits_limit(AssistantMessage(error="server_error")))
+        self.assertTrue(engine.hits_limit(ResultMessage(is_error=True, api_error_status=429)))
+        self.assertTrue(engine.hits_limit(ResultMessage(is_error=True, result="Claude usage limit reached")))
+        self.assertFalse(engine.hits_limit(ResultMessage(result="fertig")))
+
+
+class SettingsTest(unittest.TestCase):
+    def test_fallback_env_and_subscription(self):
+        s = Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi")
+        self.assertTrue(s.subscription and s.fallback_ready)
+        env = s.fallback_env()
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://api.moonshot.ai/anthropic")
+        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "sk-kimi")
+        self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "")
+        self.assertEqual(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "kimi-k3.1-pro")
+        self.assertFalse(Settings(anthropic_api_key="k", claude_oauth_token="abo").subscription)
+
+    def test_zander_mcp_from_env(self):
+        with mock.patch.dict(os.environ, {"ZANDER_URL": "https://zander.example/", "ZANDER_TOKEN": "t" * 40}):
+            server = engine.zander_mcp_server()
+        self.assertEqual(server["url"], "https://zander.example/mcp")
+        self.assertEqual(server["headers"]["Authorization"], "Bearer " + "t" * 40)
+        with mock.patch.dict(os.environ, {"ZANDER_URL": "", "ZANDER_TOKEN": ""}):
+            self.assertIsNone(engine.zander_mcp_server())
+
+
+class FallbackRunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.company = self.tmp / "testprojekt"
+        shutil.copytree(TEMPLATE_DIR, self.company)
+        self._env = mock.patch.dict(os.environ, {"ZANDER_URL": "", "ZANDER_TOKEN": ""})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, settings, sessions):
+        calls = []
+
+        async def fake_query(prompt, options):
+            calls.append({"prompt": prompt, "model": options.model, "env": dict(options.env)})
+            for message in sessions.pop(0):
+                yield message
+
+        async def no_reflection(*args, **kwargs):
+            calls.append({"reflect_env": kwargs.get("env")})
+            return {}
+
+        with mock.patch.object(engine, "query", fake_query), \
+                mock.patch.object(engine.selfopt, "reflect", no_reflection), \
+                mock.patch.object(engine.reporting, "send_morning_report", lambda *a, **k: None):
+            meta = asyncio.run(engine.run_night(self.company, settings, verbose=False))
+        return meta, calls
+
+    def test_subscription_limit_falls_back_to_kimi(self):
+        settings = Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi", model="claude-sonnet-5-5")
+        sessions = [
+            [AssistantMessage([TextBlock("Plane die Nacht")]), RateLimitEvent(RateLimitInfo("rejected", "five_hour")),
+             ResultMessage(result="", total_cost_usd=1.5, is_error=True, api_error_status=429)],
+            [AssistantMessage([TextBlock("Weiter mit Kimi")]), ResultMessage(result="Bericht", total_cost_usd=0.2, num_turns=7)],
+        ]
+        meta, calls = self._run(settings, sessions)
+        self.assertEqual(calls[0]["model"], "claude-sonnet-5-5")
+        self.assertEqual(calls[1]["model"], "kimi-k3.1-pro")
+        self.assertEqual(calls[1]["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-kimi")
+        self.assertIn("usage limit", calls[1]["prompt"])
+        self.assertEqual(calls[2]["reflect_env"]["ANTHROPIC_BASE_URL"], "https://api.moonshot.ai/anthropic")
+        # der Abo-Teil zählt nicht, nur Kimi
+        self.assertEqual(meta["zugang"], "kimi")
+        self.assertAlmostEqual(meta["cost_usd"], 0.2)
+
+    def test_subscription_cost_is_only_equivalent(self):
+        settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+        meta, _ = self._run(settings, [[ResultMessage(result="Bericht", total_cost_usd=3.0, num_turns=12)]])
+        self.assertEqual(meta["zugang"], "abo")
+        self.assertEqual(meta["cost_usd"], 0.0)
+        self.assertEqual(meta["gegenwert_usd"], 3.0)
+
+    def test_limit_without_fallback_fails_loudly(self):
+        settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+        with self.assertRaises(RuntimeError):
+            self._run(settings, [[RateLimitEvent(RateLimitInfo("rejected", "seven_day"))]])
+
+
+if __name__ == "__main__":
+    unittest.main()

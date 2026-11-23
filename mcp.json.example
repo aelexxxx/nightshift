@@ -7,6 +7,11 @@
       "args": ["-y", "@stripe/mcp", "--tools=all"],
       "env": { "STRIPE_SECRET_KEY": "sk_live_..." }
     },
+    "zander": {
+      "type": "http",
+      "url": "https://zander.example.org/mcp",
+      "headers": { "Authorization": "Bearer <Agenten-Schlüssel aus Zander>" }
+    },
     "some-remote-connector": {
       "type": "http",
       "url": "https://example.com/mcp",
