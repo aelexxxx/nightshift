@@ -172,3 +172,33 @@ class SecretCleanupTest(unittest.TestCase):
             clean_secrets()
             self.assertEqual(os.environ["CLAUDE_CODE_OAUTH_TOKEN"], "sk-ant-oat01-abcdef")
             self.assertEqual(os.environ["ZANDER_TOKEN"], "zt_ok")
+
+
+class DaemonSkipTest(unittest.TestCase):
+    def test_manual_run_today_is_not_repeated(self):
+        from datetime import date
+        from nightshift import scheduler
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            company = tmp / "ergodicity"
+            (company / "journal").mkdir(parents=True)
+            (company / "journal" / f"{date.today().isoformat()}.md").write_text("# von Hand")
+            started = []
+
+            async def fake_run(path, settings):
+                started.append(path.name)
+                return {}
+
+            async def stop(_seconds):
+                raise asyncio.CancelledError
+
+            with mock.patch.object(scheduler, "list_companies", lambda: [company]), \
+                    mock.patch.object(scheduler, "missed_today", lambda s, n: set()), \
+                    mock.patch.object(scheduler, "_target_time", lambda s, i, d: __import__("datetime").datetime.min), \
+                    mock.patch.object(scheduler, "run_night", fake_run), \
+                    mock.patch.object(scheduler.asyncio, "sleep", stop):
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(scheduler.daemon(Settings()))
+            self.assertEqual(started, [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -52,6 +52,10 @@ async def daemon(settings: Settings) -> None:
             if now < target:
                 continue
             done.add(key)
+            if (path / "journal" / f"{key[1]}.md").exists():
+                # heute schon gelaufen (z. B. von Hand mit `nightshift run`): kein zweiter Lauf
+                print(f"[{now:%H:%M}] {slug} already ran today, skipping")
+                continue
             print(f"[{now:%H:%M}] starting nightly run: {slug}")
             try:
                 meta = await run_night(path, settings)
