@@ -250,15 +250,21 @@ async def run_night(company_path: Path, settings: Settings,
         if os.environ.get(key):
             env[key] = os.environ[key]
 
+    # Ausführer der Rolle: „kimi“ arbeitet von Anfang an über den Kimi-Zugang (statt nur als Rückfall)
+    start_env = dict(env)
+    start_model = company.model or settings.model
+    if role is not None and role.get("ausfuehrer") == "kimi" and settings.fallback_ready:
+        start_env.update(settings.fallback_env())
+        start_model = settings.fallback_model
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt(settings, company, ledger, role),
-        model=company.model or settings.model,
+        model=start_model,
         cwd=str(company.path),
         permission_mode="bypassPermissions",
         max_turns=company.max_turns,
         mcp_servers=mcp_servers,
         agents=rollen.merge_subagents(load_subagents(), role, _subagent),
-        env=env,
+        env=start_env,
         setting_sources=[],
     )
 
@@ -281,6 +287,7 @@ async def run_night(company_path: Path, settings: Settings,
         prompt = NIGHTLY_PROMPT.format(name=company.name, today=today, extra=extra)
 
     started = datetime.now()
+    started_ts = started.timestamp()
     transcript: list[str] = []
     external_id = f"{company.slug}:{stem}"
     title = f"{'Auftrag' if on_demand else 'Nachtlauf'} {company.name} {today}"
@@ -319,8 +326,14 @@ async def run_night(company_path: Path, settings: Settings,
                           report="\n\n".join(transcript)[-20000:], meta={"company": company.slug},
                           struktur={"betrieb": {"fehler": f"{type(exc).__name__}: {exc}"[:300],
                                                 "zugang": access}})
+            # Am Limit: Übergabe statt Fehler (Zander öffnet den Auftrag mit Arbeitsstand für den nächsten Lauf)
+            limit = "limit" in str(exc).lower()
             for t in zander_tasks:
-                zander.task_done(t["id"], status="fehler", result="Nachtlauf abgebrochen", run_id=run_id)
+                zander.task_done(t["id"], status="fehler", result=f"Lauf abgebrochen: {type(exc).__name__}: {exc}"[:600],
+                                 run_id=run_id, uebergabe=limit)
+            uploads = rollen.collect_artifacts(company, rollen.changed_workspace(company, started_ts))
+            if uploads:
+                zander.artefakte(run_id, uploads)
             zander.heartbeat("fehler", current_task="")
         raise
 
@@ -378,7 +391,10 @@ async def run_night(company_path: Path, settings: Settings,
         for t in zander_tasks:
             done = (final_text or "")[:4000] if on_demand else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
             zander.task_done(t["id"], result=done, run_id=run_id)
-        uploads = rollen.collect_artifacts(company, struktur.get("artefakte"))
+        named = list(struktur.get("artefakte") or [])
+        seen = {str(a.get("pfad") or "").lstrip("/") for a in named if isinstance(a, dict)}
+        named += [f for f in rollen.changed_workspace(company, started_ts) if f["pfad"] not in seen]
+        uploads = rollen.collect_artifacts(company, named)
         if uploads:
             zander.artefakte(run_id, uploads)
         if role is not None and not role.get("ziele"):

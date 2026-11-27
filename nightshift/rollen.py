@@ -13,7 +13,7 @@ import shutil
 from pathlib import Path
 
 MAX_DETAIL = 1500
-BATCH = 25
+BATCH = 5            # Schritte gehen fast live an Zander
 _SECRET = re.compile(r"(?i)(sk-[a-z0-9_-]{8,}|ghp_[a-z0-9]{8,}|bearer\s+[a-z0-9._-]{12,}|token[=:]\s*\S{8,})")
 
 
@@ -131,6 +131,27 @@ def collect_artifacts(company, artefakte: list | None) -> list[dict]:
                     "zusammenfassung": str(item.get("zusammenfassung") or "")[:1000], "mime": mime,
                     "inhalt_b64": base64.b64encode(path.read_bytes()).decode("ascii")})
     return out
+
+
+MAX_SPIEGEL_DATEIEN = 10
+MAX_SPIEGEL_GROESSE = 1024 * 1024
+
+
+def changed_workspace(company, since: float) -> list[dict]:
+    """Dateien in workspace/, die sich seit `since` (Zeitstempel) geändert haben: für den Spiegel in Zander, damit ein
+    Nachfolger dieselben Dateien sieht (höchstens 10, je 1 MB, keine versteckten)."""
+    root = company.workspace
+    if not root.exists():
+        return []
+    items = []
+    for path in sorted(root.rglob("*"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True):
+        if len(items) >= MAX_SPIEGEL_DATEIEN:
+            break
+        rel = path.relative_to(company.path)
+        if (path.is_file() and not path.is_symlink() and path.stat().st_mtime >= since
+                and path.stat().st_size <= MAX_SPIEGEL_GROESSE and not any(p.startswith(".") for p in rel.parts)):
+            items.append({"pfad": str(rel), "titel": path.name})
+    return items
 
 
 def goals_payload(goals: dict) -> dict:

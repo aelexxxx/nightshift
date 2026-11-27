@@ -86,6 +86,7 @@ class FakeZander:
 
     def task_done(self, task_id, **kw):
         self.calls.append(("task_done", task_id, kw.get("result")))
+        self.uebergaben = getattr(self, "uebergaben", []) + [kw.get("uebergabe", False)]
 
     def gelernt(self, text):
         self.calls.append(("gelernt", text))
@@ -161,7 +162,7 @@ class RoleRunTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run(self, zander, modus, *, reflection=None):
+    def _run(self, zander, modus, *, reflection=None, limit=False, settings=None):
         seen = []
 
         async def fake_query(prompt, options):
@@ -176,13 +177,18 @@ class RoleRunTest(unittest.TestCase):
                 (self.company / "journal" / f"{stem}.zander.json").write_text(
                     '{"artefakte": [{"pfad": "workspace/SPEC.md", "titel": "Spec"}, {"pfad": "../../etc/passwd"}]}',
                     encoding="utf-8")
+            seen[-1]["model"] = options.model
+            if limit:
+                yield ResultMessage(result="Claude usage limit reached", is_error=True, api_error_status=429)
+                return
+            (self.company / "workspace" / "zwischenstand.md").write_text("# halb fertig", encoding="utf-8")
             yield AssistantMessage([ToolUseBlock("Read", {"file_path": "STATE.md"})])
             yield ResultMessage(result="Ergebnis: drei Belege gefunden", num_turns=4)
 
         async def fake_reflect(*a, **k):
             return reflection or {}
 
-        settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+        settings = settings or Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
         with mock.patch.object(engine, "query", fake_query), \
                 mock.patch.object(engine.selfopt, "reflect", fake_reflect), \
                 mock.patch.object(engine.reporting, "send_morning_report", lambda *a, **k: None), \
@@ -213,7 +219,7 @@ class RoleRunTest(unittest.TestCase):
         self.assertEqual(z.of("task_done"), [("task_done", 5, "Ergebnis: drei Belege gefunden")])
         self.assertEqual(z.of("gelernt"), [])                         # Reflexion nur nachts
         self.assertTrue(z.of("spiegel"))
-        self.assertEqual(z.of("artefakte"), [("artefakte", 7, ["workspace/SPEC.md"])])   # nur im Firmenordner
+        self.assertEqual(z.of("artefakte"), [("artefakte", 7, ["workspace/SPEC.md", "workspace/zwischenstand.md"])])
         goals = z.of("ziele")[0][1]                                   # Rolle ohne Ziele: goals.yaml vorschlagen
         self.assertEqual([g["messgroesse"] for g in goals["ziele"]], ["signups", "revenue_usd"])
         self.assertEqual(goals["nordstern"], "First paying customer")
@@ -246,3 +252,23 @@ class RoleRunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HandoverTest(RoleRunTest):
+    def test_limit_hands_task_over_instead_of_failing(self):
+        z = FakeZander(tasks=[{"id": 5, "directive": "Belege", "modus": "sofort"}])
+        with self.assertRaises(RuntimeError):
+            self._run(z, "auftrag", limit=True)
+        self.assertEqual(z.uebergaben, [True])
+        self.assertIn("Lauf abgebrochen", z.of("task_done")[0][2])
+
+    def test_continuation_and_kimi_executor(self):
+        from nightshift.zander_client import tasks_block
+        block = tasks_block([{"id": 5, "directive": "Belege", "arbeitsstand": "## Plan\n- Quellen gelesen", "versuche": 1}])
+        self.assertIn("CONTINUATION (attempt 2)", block)
+        self.assertIn("    - Quellen gelesen", block)
+        self.assertIn("stand_schreiben", block)
+        z = FakeZander(tasks=[{"id": 5, "directive": "x", "modus": "sofort"}], role={**ROLE, "ausfuehrer": "kimi"})
+        _, seen = self._run(z, "auftrag", settings=Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi",
+                                                            model="claude-sonnet-5-5"))
+        self.assertEqual(seen[0]["model"], "kimi-k3.1-pro")
