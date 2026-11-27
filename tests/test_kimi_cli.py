@@ -32,11 +32,14 @@ assert args[0] == "-p" and "Your role" in args[1] and "--output-format" in args
 if "LIMIT" in args[1]:
     sys.stderr.write("Error: usage limit reached (429)\\n")
     sys.exit(1)
-print(json.dumps({{"role": "assistant", "content": [{{"type": "text", "text": "Ich baue die Seite."}},
-                  {{"type": "tool_use", "name": "Shell", "input": {{"command": "python build.py"}}}}]}}))
+print(json.dumps({{"role": "assistant", "content": "Ich baue die Seite.", "tool_calls": [{{"id": "c1",
+                  "type": "function", "function": {{"name": "Shell", "arguments": "{{\\"command\\": \\"python build.py\\"}}"}}}}]}}))
+print(json.dumps({{"role": "assistant", "content": None, "tool_calls": [{{"id": "c2", "type": "function",
+                  "function": {{"name": "zander_erzeugnis_abgeben", "arguments": "{{\\"art\\": \\"seite\\"}}"}}}}]}}))
 print("kein json")
 print(json.dumps({{"role": "tool", "content": "geheime Ausgabe"}}))
 print(json.dumps({{"role": "assistant", "content": "Fertig: Seite abgegeben."}}))
+print(json.dumps({{"type": "session.resume_hint", "session_id": "s1"}}))
 """
 
 
@@ -80,9 +83,9 @@ class KimiCliTest(unittest.TestCase):
         out = asyncio.run(kimi_cli.run("Baue die Seite", "Du bist die Werkstatt.", cwd=self.cwd, zander_mcp=zander,
                                        verbose=False, recorder=rec))
         self.assertEqual(out["final_text"], "Fertig: Seite abgegeben.")
-        self.assertEqual(out["turns"], 1)
+        self.assertEqual(out["turns"], 2)
         self.assertFalse(out["limit"])
-        self.assertEqual([s["art"] for s in rec.steps], ["denken", "werkzeug", "denken"])
+        self.assertEqual([s["art"] for s in rec.steps], ["denken", "werkzeug", "werkzeug", "denken"])
         self.assertIn("python build.py", rec.steps[1]["titel"])
         self.assertNotIn("geheime Ausgabe", json.dumps(out))
         self.assertFalse((self.cwd / ".kimi-code" / "mcp.json").exists())

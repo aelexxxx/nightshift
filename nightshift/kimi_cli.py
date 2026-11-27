@@ -69,6 +69,16 @@ def _texts(obj, depth: int = 0) -> tuple[list[str], list[tuple[str, dict]]]:
         return texts, tools
     if isinstance(obj, dict):
         kind = str(obj.get("type") or "")
+        fn = obj.get("function")
+        if isinstance(fn, dict) and fn.get("name"):   # OpenAI-Form: tool_calls: [{type: function, function: {…}}]
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {"text": args}
+            tools.append((str(fn["name"]), args if isinstance(args, dict) else {}))
+            return texts, tools
         if kind in ("tool_use", "tool_call", "function_call") or ("name" in obj and ("input" in obj or "arguments" in obj)):
             args = obj.get("input") or obj.get("arguments") or {}
             if isinstance(args, str):
