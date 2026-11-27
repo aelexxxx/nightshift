@@ -17,7 +17,8 @@ from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
 from .ledger import Ledger
 from .skills import index_block, load_skills
-from .tools import build_company_mcp_server
+from .tools import build_company_mcp_server, code_enabled
+from .tools.code_tools import CODE_NOTE
 
 
 def _load_external_mcp_servers(company: Company) -> dict:
@@ -242,7 +243,7 @@ async def run_night(company_path: Path, settings: Settings,
               company.overrides_file.parent):
         d.mkdir(parents=True, exist_ok=True)
 
-    mcp_servers: dict = {"company": build_company_mcp_server(settings, company, ledger)}
+    mcp_servers: dict = {"company": build_company_mcp_server(settings, company, ledger, role=role, zander=zander)}
     mcp_servers.update(_load_external_mcp_servers(company))
 
     env = {}
@@ -250,6 +251,8 @@ async def run_night(company_path: Path, settings: Settings,
         if os.environ.get(key):
             env[key] = os.environ[key]
 
+    if code_enabled(settings, role):
+        env.pop("GITHUB_TOKEN", None)   # Code nur über die Werkzeuge mit Leitplanken, nie mit dem Token in Bash
     # Ausführer der Rolle: „kimi“ arbeitet von Anfang an über den Kimi-Zugang (statt nur als Rückfall)
     start_env = dict(env)
     start_model = company.model or settings.model
@@ -275,6 +278,8 @@ async def run_night(company_path: Path, settings: Settings,
         extra += tasks_block(zander_tasks)
     if on_demand and not zander_tasks and not extra_task:
         return {"skipped": f"{company.slug}: no on-demand task waiting."}
+    if code_enabled(settings, role):
+        extra += CODE_NOTE.format(repos=", ".join(role.get("repos") or []))
     if zander:
         extra += REPORT_NOTE.format(today=stem)
     weekly_file = PROMPTS_DIR / "weekly_review.md"

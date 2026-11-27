@@ -122,6 +122,12 @@ class ZanderClient:
         if data.get("ziele") or data.get("nordstern"):
             self._post("/api/agents/ziele", data)
 
+    def pr_melden(self, *, repo: str, nummer: int, branch: str, titel: str = "", url: str = "",
+                  auftrag_id: int | None = None) -> dict:
+        """Pull-Request an Zander melden (Checks, Prüfung, Merge-Freigabe übernimmt Zander)."""
+        return self._post("/api/agents/prs", {"repo": repo, "nummer": nummer, "branch": branch, "titel": titel[:250],
+                                              "url": url, "auftrag_id": auftrag_id}) or {}
+
     def spiegel(self, data: dict) -> None:
         self._post("/api/agents/spiegel", {k: str(v)[:4000] for k, v in data.items() if v})
 

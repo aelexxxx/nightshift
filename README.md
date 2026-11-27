@@ -232,6 +232,10 @@ instructions; Nightshift executes them:
   its `goals.yaml` once (Alex approves); afterwards the goals come from Zander with live progress, and today's KPIs
   from `kpis.csv` go along with each report.
 
+- **Code**: a role with the tool group `code` and allowed repos (the `repo` of its projects in Zander) gets
+  `repo_klonen`, `branch_pushen` (only `agent/…`) and `pull_request_oeffnen`; the PR is reported to Zander, which follows
+  the CI, has it reviewed and asks Alex before merging. With code enabled, `GITHUB_TOKEN` is not passed to Bash.
+
 Code: `nightshift/rollen.py`, tests: `python -m unittest tests.test_rollen`.
 
 ## Running on a server (Docker / Coolify)

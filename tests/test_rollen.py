@@ -272,3 +272,56 @@ class HandoverTest(RoleRunTest):
         _, seen = self._run(z, "auftrag", settings=Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi",
                                                             model="claude-sonnet-5-5"))
         self.assertEqual(seen[0]["model"], "kimi-k3.1-pro")
+
+
+class CodeToolsTest(unittest.TestCase):
+    def test_guardrails(self):
+        import asyncio as aio
+        from nightshift.tools import code_enabled
+        from nightshift.tools.code_tools import _clean, build_code_tools
+        settings = Settings(github_token="ghp_" + "x" * 30)
+        role = {"werkzeuge": ["lesen", "code"], "repos": ["aelexxxx/Zander"]}
+        self.assertTrue(code_enabled(settings, role))
+        self.assertFalse(code_enabled(settings, {**role, "werkzeuge": ["lesen"]}))
+        self.assertFalse(code_enabled(Settings(), role))
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            company = tmp / "zander-mi"
+            shutil.copytree(TEMPLATE_DIR, company)
+            from nightshift.config import load_company
+            tools = {t.name: t for t in build_code_tools(settings, load_company(company), role, None)}
+            push = tools["branch_pushen"].handler
+            out = aio.run(push({"repo": "aelexxxx/Zander", "branch": "main"}))
+            self.assertIn("agent/", out["content"][0]["text"])
+            out = aio.run(push({"repo": "fremd/repo", "branch": "agent/x"}))
+            self.assertIn("not allowed", out["content"][0]["text"])
+            out = aio.run(tools["repo_klonen"].handler({"repo": "fremd/repo"}))
+            self.assertIn("not allowed", out["content"][0]["text"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(_clean("push https://x-access-token:ghp_abc@github.com", "ghp_abc"),
+                         "push https://x-access-token:***@github.com")
+
+    def test_code_note_in_prompt(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            company = tmp / "zander-mi"
+            shutil.copytree(TEMPLATE_DIR, company)
+            seen = []
+
+            async def fake_query(prompt, options):
+                seen.append({"prompt": prompt, "env": dict(options.env)})
+                yield ResultMessage(result="ok", num_turns=1)
+
+            role = {**ROLE, "werkzeuge": ["lesen", "code"], "repos": ["aelexxxx/Zander"]}
+            z = FakeZander(tasks=[{"id": 9, "directive": "Tippfehler", "modus": "sofort"}], role=role)
+            settings = Settings(claude_oauth_token="abo", github_token="ghp_" + "x" * 30, model="claude-sonnet-5-5")
+            with mock.patch.object(engine, "query", fake_query), \
+                    mock.patch.object(engine.reporting, "send_morning_report", lambda *a, **k: None), \
+                    mock.patch.dict(os.environ, {"GITHUB_TOKEN": "ghp_" + "x" * 30}), \
+                    mock.patch.object(engine.ZanderClient, "from_env", lambda slug=None: z):
+                asyncio.run(engine.run_night(company, settings, verbose=False, modus="auftrag"))
+            self.assertIn("You can deliver code to these repos: aelexxxx/Zander", seen[0]["prompt"])
+            self.assertNotIn("GITHUB_TOKEN", seen[0]["env"])          # kein Token in Bash
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
