@@ -39,7 +39,7 @@ print(json.dumps({{"role": "assistant", "content": None, "tool_calls": [{{"id": 
 print("kein json")
 print(json.dumps({{"role": "tool", "content": "geheime Ausgabe"}}))
 print(json.dumps({{"role": "assistant", "content": "Fertig: Seite abgegeben."}}))
-print(json.dumps({{"type": "session.resume_hint", "session_id": "s1"}}))
+print(json.dumps({{"type": "session.resume_hint", "session_id": "s1", "content": "To resume this session: kimi -r s1"}}))
 """
 
 

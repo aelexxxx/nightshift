@@ -116,6 +116,8 @@ def parse_line(line: str) -> dict:
         return {"rolle": "", "texte": [], "werkzeuge": [], "fertig": False, "fehler": ""}
     if not isinstance(obj, dict):
         return {"rolle": "", "texte": [], "werkzeuge": [], "fertig": False, "fehler": ""}
+    if str(obj.get("type") or "").startswith("session."):   # z. B. session.resume_hint: kein Ergebnis
+        return {"rolle": "", "texte": [], "werkzeuge": [], "fertig": True, "fehler": ""}
     msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
     role = str(obj.get("role") or msg.get("role") or "")
     texts, tools = ([], []) if role in ("user", "tool", "system") else _texts(obj)
