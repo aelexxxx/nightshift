@@ -259,6 +259,11 @@ async def run_night(company_path: Path, settings: Settings,
     if role is not None and role.get("ausfuehrer") == "kimi" and settings.fallback_ready:
         start_env.update(settings.fallback_env())
         start_model = settings.fallback_model
+    elif role is not None and role.get("ausfuehrer") == "openrouter" and settings.openrouter_ready:
+        start_model = str(role.get("modell") or settings.openrouter_model or "")
+        if not start_model:
+            return {"skipped": f"{company.slug}: Ausführer openrouter ohne Modell (Rolle: modell)."}
+        start_env.update(settings.openrouter_env(start_model))
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt(settings, company, ledger, role),
         model=start_model,

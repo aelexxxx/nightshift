@@ -272,6 +272,11 @@ class HandoverTest(RoleRunTest):
         _, seen = self._run(z, "auftrag", settings=Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi",
                                                             model="claude-sonnet-5-5"))
         self.assertEqual(seen[0]["model"], "kimi-k3.1-pro")
+        z = FakeZander(tasks=[{"id": 6, "directive": "x", "modus": "sofort"}],
+                       role={**ROLE, "ausfuehrer": "openrouter", "modell": "moonshotai/kimi-k3.1"})
+        _, seen = self._run(z, "auftrag", settings=Settings(claude_oauth_token="abo", openrouter_api_key="sk-or-x",
+                                                            model="claude-sonnet-5-5"))
+        self.assertEqual(seen[0]["model"], "moonshotai/kimi-k3.1")
 
 
 class CodeToolsTest(unittest.TestCase):

@@ -31,6 +31,9 @@ class Settings:
     kimi_base_url: str = "https://api.moonshot.cn/v1"
     kimi_anthropic_base_url: str = KIMI_ANTHROPIC_BASE_URL
     fallback_model: str = KIMI_FALLBACK_MODEL
+    # Ausführer „openrouter“: das Agent SDK spricht die Anthropic-Schnittstelle von OpenRouter (beliebiges Modell, z. B. Kimi)
+    openrouter_api_key: str = ""
+    openrouter_model: str = ""
     harness: str = "claude-agent-sdk"
     model: str = "claude-sonnet-4-5"
     owner_email: str = ""
@@ -72,6 +75,17 @@ class Settings:
                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": m, "CLAUDE_CODE_SUBAGENT_MODEL": m}
 
     @property
+    def openrouter_ready(self) -> bool:
+        return bool(self.openrouter_api_key)
+
+    def openrouter_env(self, model: str) -> dict:
+        """Umgebung für den Agent-SDK-Prozess über OpenRouter (https://openrouter.ai/api, Anthropic-Format)."""
+        return {"ANTHROPIC_BASE_URL": "https://openrouter.ai/api", "ANTHROPIC_AUTH_TOKEN": self.openrouter_api_key,
+                "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
+                "ANTHROPIC_MODEL": model, "ANTHROPIC_DEFAULT_OPUS_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL": model}
+
+    @property
     def has_model_auth(self) -> bool:
         return bool(self.anthropic_api_key or self.claude_oauth_token
                     or self.kimi_api_token)
@@ -95,7 +109,8 @@ class Settings:
 
 
 # Schlüssel enthalten nie Leerraum; beim Kopieren aus einem umgebrochenen Terminal rutschen aber Zeilenumbrüche hinein
-SECRET_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "KIMI_API_TOKEN", "ZANDER_TOKEN", "GITHUB_TOKEN")
+SECRET_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "KIMI_API_TOKEN", "ZANDER_TOKEN", "GITHUB_TOKEN",
+               "OPENROUTER_API_KEY")
 
 
 def clean_secrets() -> None:
@@ -118,6 +133,8 @@ def load_settings() -> Settings:
         kimi_base_url=e("KIMI_BASE_URL", "https://api.moonshot.cn/v1"),
         kimi_anthropic_base_url=e("KIMI_ANTHROPIC_BASE_URL", KIMI_ANTHROPIC_BASE_URL),
         fallback_model=e("NIGHTSHIFT_FALLBACK_MODEL", KIMI_FALLBACK_MODEL),
+        openrouter_api_key=e("OPENROUTER_API_KEY", ""),
+        openrouter_model=e("NIGHTSHIFT_OPENROUTER_MODEL", ""),
         harness=e("NIGHTSHIFT_HARNESS", "claude-agent-sdk"),
         model=e("NIGHTSHIFT_MODEL", "claude-sonnet-4-5"),
         owner_email=e("OWNER_EMAIL", ""),
