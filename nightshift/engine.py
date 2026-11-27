@@ -365,6 +365,10 @@ async def run_night(company_path: Path, settings: Settings,
     reporting.send_morning_report(settings, company, final_text, run_meta, reflection)
     if zander:
         struktur = load_structured(company.journal, stem)
+        # Kennzahlen von heute aus kpis.csv mitgeben (Zander rechnet daraus den Fortschritt der Ziele)
+        todays = {k: v for k, (v, day) in goals_mod.latest_kpis(company).items() if day == today}
+        if todays:
+            struktur["kennzahlen"] = {**todays, **(struktur.get("kennzahlen") or {})}
         struktur["betrieb"] = {**(struktur.get("betrieb") or {}),
                                **{k: run_meta[k] for k in ("zugang", "turns", "duration_min", "cost_usd",
                                                            "gegenwert_usd") if run_meta.get(k) is not None}}
@@ -374,6 +378,11 @@ async def run_night(company_path: Path, settings: Settings,
         for t in zander_tasks:
             done = (final_text or "")[:4000] if on_demand else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
             zander.task_done(t["id"], result=done, run_id=run_id)
+        uploads = rollen.collect_artifacts(company, struktur.get("artefakte"))
+        if uploads:
+            zander.artefakte(run_id, uploads)
+        if role is not None and not role.get("ziele"):
+            zander.ziele(rollen.goals_payload(goals_mod.load_goals(company)))
         rollen.mirror(zander, company)
         zander.heartbeat("bereit", current_task="")
     return run_meta

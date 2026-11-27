@@ -227,6 +227,11 @@ instructions; Nightshift executes them:
 - **New companies**: a new agent role accepted in Zander appears as a company folder by itself (from
   `companies/_template`, mode `interesse`) at the next sync (every 10 minutes).
 
+- **Files and goals**: files named under `artefakte` in the structured report (inside the company folder, at most
+  4 MB, 15 per run) are uploaded to Zander and shown in its *Zentrale*. Without goals in Zander, the company proposes
+  its `goals.yaml` once (Alex approves); afterwards the goals come from Zander with live progress, and today's KPIs
+  from `kpis.csv` go along with each report.
+
 Code: `nightshift/rollen.py`, tests: `python -m unittest tests.test_rollen`.
 
 ## Running on a server (Docker / Coolify)

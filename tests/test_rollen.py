@@ -93,6 +93,13 @@ class FakeZander:
     def spiegel(self, data):
         self.calls.append(("spiegel", sorted(data)))
 
+    def artefakte(self, run_id, files):
+        self.calls.append(("artefakte", run_id, [f["pfad"] for f in files]))
+        return {}
+
+    def ziele(self, data):
+        self.calls.append(("ziele", data))
+
     def of(self, name):
         return [c for c in self.calls if c[0] == name]
 
@@ -160,6 +167,15 @@ class RoleRunTest(unittest.TestCase):
         async def fake_query(prompt, options):
             seen.append({"prompt": prompt, "system": options.system_prompt, "agents": options.agents,
                          "max_turns": options.max_turns})
+            import re
+            m = re.search(r"journal/(\S+?)\.zander\.json", prompt)
+            stem = m.group(1) if m else None
+            if stem:   # der Agent schreibt seinen strukturierten Bericht und eine Datei
+                (self.company / "workspace" / "SPEC.md").write_text("# Spec", encoding="utf-8")
+                (self.company / "journal").mkdir(exist_ok=True)
+                (self.company / "journal" / f"{stem}.zander.json").write_text(
+                    '{"artefakte": [{"pfad": "workspace/SPEC.md", "titel": "Spec"}, {"pfad": "../../etc/passwd"}]}',
+                    encoding="utf-8")
             yield AssistantMessage([ToolUseBlock("Read", {"file_path": "STATE.md"})])
             yield ResultMessage(result="Ergebnis: drei Belege gefunden", num_turns=4)
 
@@ -197,6 +213,19 @@ class RoleRunTest(unittest.TestCase):
         self.assertEqual(z.of("task_done"), [("task_done", 5, "Ergebnis: drei Belege gefunden")])
         self.assertEqual(z.of("gelernt"), [])                         # Reflexion nur nachts
         self.assertTrue(z.of("spiegel"))
+        self.assertEqual(z.of("artefakte"), [("artefakte", 7, ["workspace/SPEC.md"])])   # nur im Firmenordner
+        goals = z.of("ziele")[0][1]                                   # Rolle ohne Ziele: goals.yaml vorschlagen
+        self.assertEqual([g["messgroesse"] for g in goals["ziele"]], ["signups", "revenue_usd"])
+        self.assertEqual(goals["nordstern"], "First paying customer")
+
+    def test_goals_from_zander_reach_the_prompt(self):
+        role = {**ROLE, "ziele": [{"titel": "Fünf Vorschläge", "messgroesse": "vorschlaege", "zielwert": "5",
+                                   "aktuell": 3, "fortschritt": 60}]}
+        z = FakeZander(tasks=[{"id": 9, "directive": "x", "modus": "sofort"}], role=role)
+        _, seen = self._run(z, "auftrag")
+        self.assertIn("Fünf Vorschläge (KPI `vorschlaege`: 3 of 5) — 60 %", seen[0]["system"])
+        self.assertEqual(z.of("ziele"), [])                           # Ziele kommen schon aus Zander
+
         # das Journal blockiert den Nachtlauf nicht
         self.assertFalse((self.company / "journal" / f"{date.today().isoformat()}.md").exists())
 

@@ -111,6 +111,17 @@ class ZanderClient:
         if text.strip():
             self._post("/api/agents/rolle/gelernt", {"text": text[:3000]})
 
+    def artefakte(self, run_id: int | None, files: list[dict]) -> dict:
+        """Dateien aus dem Lauf hochladen: [{pfad, titel, zusammenfassung, inhalt_b64, mime}]."""
+        if not files:
+            return {}
+        return self._post("/api/agents/artefakte", {"run_id": run_id, "dateien": files[:15]}) or {}
+
+    def ziele(self, data: dict) -> None:
+        """Ziele aus goals.yaml vorschlagen (Zander macht daraus eine Freigabe für Alex)."""
+        if data.get("ziele") or data.get("nordstern"):
+            self._post("/api/agents/ziele", data)
+
     def spiegel(self, data: dict) -> None:
         self._post("/api/agents/spiegel", {k: str(v)[:4000] for k, v in data.items() if v})
 

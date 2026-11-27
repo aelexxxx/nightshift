@@ -18,13 +18,25 @@ _SECRET = re.compile(r"(?i)(sk-[a-z0-9_-]{8,}|ghp_[a-z0-9]{8,}|bearer\s+[a-z0-9.
 
 
 def role_block(role: dict | None) -> str:
-    """Abschnitt für den Systemprompt: die Anweisung der Rolle aus Zander (von Alex, gilt vor lokalen Overrides)."""
+    """Abschnitt für den Systemprompt: die Anweisung der Rolle aus Zander (von Alex, gilt vor lokalen Overrides),
+    dazu die Ziele aus Zander mit Fortschritt."""
     if not role or not str(role.get("anweisung") or "").strip():
         return ""
     who = ", ".join(z.get("titel", "") for z in role.get("zustaendig") or [] if z.get("titel"))
+    goals = [g for g in role.get("ziele") or [] if isinstance(g, dict) and g.get("titel")]
+    goal_text = ""
+    if goals:
+        lines = []
+        for g in goals:
+            progress = f" — {g['fortschritt']} %" if g.get("fortschritt") is not None else ""
+            metric = (f" (KPI `{g['messgroesse']}`: {g.get('aktuell') if g.get('aktuell') is not None else '–'} of "
+                      f"{g.get('zielwert') or '?'})") if g.get("messgroesse") else ""
+            lines.append(f"- {g['titel']}{metric}{progress}")
+        goal_text = ("\n### Goals set in Zander (log the KPIs named here with log_kpi and in kennzahlen)\n"
+                     + "\n".join(lines) + "\n")
     return ("\n## Your role in the owner's organisation (from Zander — follow this; it overrides local overrides)\n\n"
             + (f"Responsible for: {who}\n\n" if who else "")
-            + str(role["anweisung"]).strip() + "\n")
+            + str(role["anweisung"]).strip() + "\n" + goal_text)
 
 
 def merge_subagents(base: dict, role: dict | None, factory) -> dict:
@@ -91,6 +103,47 @@ class StepRecorder:
         self._add({"art": "fehler" if error else "ergebnis", "titel": _clean(text.strip().split("\n", 1)[0], 200),
                    "detail": _clean(text, 3000)})
         self.flush()
+
+
+MAX_UPLOAD = 4 * 1024 * 1024
+MAX_UPLOADS = 15
+
+
+def collect_artifacts(company, artefakte: list | None) -> list[dict]:
+    """Die im Bericht genannten Dateien (struktur["artefakte"]) zum Hochladen: nur innerhalb des Firmenordners,
+    keine versteckten Dateien, höchstens 4 MB und 15 Stück."""
+    import base64
+    import mimetypes
+
+    root = company.path.resolve()
+    out: list[dict] = []
+    for item in artefakte or []:
+        if not isinstance(item, dict) or len(out) >= MAX_UPLOADS:
+            continue
+        rel = str(item.get("pfad") or "").strip().lstrip("/")
+        if not rel or any(part.startswith(".") for part in Path(rel).parts):
+            continue
+        path = (root / rel).resolve()
+        if root not in path.parents or not path.is_file() or path.stat().st_size > MAX_UPLOAD:
+            continue
+        mime = mimetypes.guess_type(path.name)[0] or ("text/markdown" if path.suffix == ".md" else "")
+        out.append({"pfad": str(path.relative_to(root)), "titel": str(item.get("titel") or "")[:200],
+                    "zusammenfassung": str(item.get("zusammenfassung") or "")[:1000], "mime": mime,
+                    "inhalt_b64": base64.b64encode(path.read_bytes()).decode("ascii")})
+    return out
+
+
+def goals_payload(goals: dict) -> dict:
+    """goals.yaml (north_star, goals: [{name|goal, metric, target, by}]) für Zander."""
+    items = []
+    for g in (goals or {}).get("goals") or []:
+        if not isinstance(g, dict):
+            continue
+        title = str(g.get("name") or g.get("goal") or g.get("title") or g.get("metric") or "").strip()
+        if title:
+            items.append({"titel": title[:160], "messgroesse": str(g.get("metric") or "")[:80],
+                          "zielwert": str(g.get("target") or "")[:40], "bis": str(g.get("by") or "")[:40]})
+    return {"nordstern": str((goals or {}).get("north_star") or "").strip()[:300], "ziele": items}
 
 
 def _tail(path: Path, limit: int) -> str:
