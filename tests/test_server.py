@@ -80,6 +80,11 @@ class SettingsTest(unittest.TestCase):
             server = engine.zander_mcp_server()
         self.assertEqual(server["url"], "https://zander.example/mcp")
         self.assertEqual(server["headers"]["Authorization"], "Bearer " + "t" * 40)
+        self.assertNotIn("X-Zander-Agent", server["headers"])
+        with mock.patch.dict(os.environ, {"ZANDER_URL": "https://zander.example/", "ZANDER_TOKEN": "t" * 40,
+                                          "ZANDER_AGENT": "nightshift"}):
+            server = engine.zander_mcp_server("zander-mi")
+        self.assertEqual(server["headers"]["X-Zander-Agent"], "nightshift/zander-mi")
         with mock.patch.dict(os.environ, {"ZANDER_URL": "", "ZANDER_TOKEN": ""}):
             self.assertIsNone(engine.zander_mcp_server())
 

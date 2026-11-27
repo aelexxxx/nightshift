@@ -31,19 +31,25 @@ def _load_external_mcp_servers(company: Company) -> dict:
             except json.JSONDecodeError as e:
                 print(f"[warn] Skipping invalid {f}: {e}")
     servers.pop("_comment", None)
-    zander = zander_mcp_server()
+    zander = zander_mcp_server(company.slug)
     if zander and "zander" not in servers:
         servers["zander"] = zander
     return servers
 
 
-def zander_mcp_server() -> dict | None:
-    """Zanders MCP-Zugang aus ZANDER_URL/ZANDER_TOKEN, damit auf dem Server keine mcp.json mit Schlüssel nötig ist."""
+def zander_mcp_server(company_slug: str | None = None) -> dict | None:
+    """Zanders MCP-Zugang aus ZANDER_URL/ZANDER_TOKEN, damit auf dem Server keine mcp.json mit Schlüssel nötig ist.
+    Mit Firma meldet sich der Zugang als deren Unterkonto (X-Zander-Agent, wie bei Berichten), damit Zander ihre
+    eigenen Vorschläge und ihr Projekt kennt."""
     url = os.environ.get("ZANDER_URL", "").strip().rstrip("/")
     token = os.environ.get("ZANDER_TOKEN", "").strip()
     if not url.startswith(("https://", "http://")) or not token:
         return None
-    return {"type": "http", "url": f"{url}/mcp", "headers": {"Authorization": f"Bearer {token}"}}
+    headers = {"Authorization": f"Bearer {token}"}
+    client = ZanderClient.from_env(company_slug) if company_slug else None
+    if client is not None:
+        headers["X-Zander-Agent"] = client.agent
+    return {"type": "http", "url": f"{url}/mcp", "headers": headers}
 
 
 LIMIT_ERRORS = ("rate_limit", "billing_error")
