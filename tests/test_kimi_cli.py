@@ -1,0 +1,107 @@
+"""Ausführer „kimi-abo“: Kimi Code CLI als Unterprozess (hier eine Attrappe, die stream-json schreibt), Zander als MCP
+ohne Schlüssel in der Datei, Schritte an Zander, Limit als Übergabe.
+
+Run:  python -m unittest tests.test_kimi_cli
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from nightshift import kimi_cli  # noqa: E402
+
+FAKE = """#!{python}
+import json, os, sys
+args = sys.argv[1:]
+cfg = json.load(open(os.path.join(os.getcwd(), ".kimi-code", "mcp.json")))
+entry = cfg["mcpServers"]["zander"]
+assert "Authorization" not in json.dumps(cfg), "Schlüssel in der Datei"
+assert os.environ.get(entry["bearerTokenEnvVar"]) == "geheim", "Schlüssel fehlt in der Umgebung"
+assert "GITHUB_TOKEN" not in os.environ
+assert args[0] == "-p" and "Your role" in args[1] and "--output-format" in args
+if "LIMIT" in args[1]:
+    sys.stderr.write("Error: usage limit reached (429)\\n")
+    sys.exit(1)
+print(json.dumps({{"role": "assistant", "content": [{{"type": "text", "text": "Ich baue die Seite."}},
+                  {{"type": "tool_use", "name": "Shell", "input": {{"command": "python build.py"}}}}]}}))
+print("kein json")
+print(json.dumps({{"role": "tool", "content": "geheime Ausgabe"}}))
+print(json.dumps({{"role": "assistant", "content": "Fertig: Seite abgegeben."}}))
+"""
+
+
+class Recorder:
+    def __init__(self):
+        self.steps = []
+
+    def _add(self, step):
+        self.steps.append(step)
+
+
+class KimiCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.bin = self.tmp / "kimi"
+        self.bin.write_text(FAKE.format(python=sys.executable))
+        self.bin.chmod(self.bin.stat().st_mode | stat.S_IEXEC)
+        self.home = self.tmp / "home"
+        (self.home / "credentials").mkdir(parents=True)
+        (self.home / "credentials" / "kimi-code.json").write_text("{}")
+        self.cwd = self.tmp / "firma"
+        self.cwd.mkdir()
+        self.env = mock.patch.dict(os.environ, {"KIMI_CLI": str(self.bin), "KIMI_CODE_HOME": str(self.home),
+                                                "GITHUB_TOKEN": "ghp_nie"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+
+    def test_ready_needs_login(self):
+        self.assertTrue(kimi_cli.ready()[0])
+        (self.home / "credentials" / "kimi-code.json").unlink()
+        ok, why = kimi_cli.ready()
+        self.assertFalse(ok)
+        self.assertIn("kimi login", why)
+
+    def test_run_streams_steps_and_cleans_up(self):
+        rec = Recorder()
+        zander = {"type": "http", "url": "https://z.test/mcp",
+                  "headers": {"Authorization": "Bearer geheim", "X-Zander-Agent": "nightshift/werkstatt"}}
+        out = asyncio.run(kimi_cli.run("Baue die Seite", "Du bist die Werkstatt.", cwd=self.cwd, zander_mcp=zander,
+                                       verbose=False, recorder=rec))
+        self.assertEqual(out["final_text"], "Fertig: Seite abgegeben.")
+        self.assertEqual(out["turns"], 1)
+        self.assertFalse(out["limit"])
+        self.assertEqual([s["art"] for s in rec.steps], ["denken", "werkzeug", "denken"])
+        self.assertIn("python build.py", rec.steps[1]["titel"])
+        self.assertNotIn("geheime Ausgabe", json.dumps(out))
+        self.assertFalse((self.cwd / ".kimi-code" / "mcp.json").exists())
+
+    def test_limit_is_reported_not_raised(self):
+        out = asyncio.run(kimi_cli.run("LIMIT", "x", cwd=self.cwd,
+                                       zander_mcp={"url": "https://z.test/mcp",
+                                                   "headers": {"Authorization": "Bearer geheim"}},
+                                       verbose=False))
+        self.assertIn("limit", out["limit"].lower())
+
+    def test_parse_variants(self):
+        ev = kimi_cli.parse_line(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Hallo"}, {"type": "tool_call", "name": "Read", "arguments": "{\"path\": \"a.md\"}"}]}}))
+        self.assertEqual(ev["texte"], ["Hallo"])
+        self.assertEqual(ev["werkzeuge"], [("Read", {"path": "a.md"})])
+        self.assertEqual(kimi_cli.parse_line("{kaputt")["texte"], [])
+        self.assertIn("quota", kimi_cli.parse_line(json.dumps({"error": {"message": "quota exceeded"}}))["fehler"])
+
+
+if __name__ == "__main__":
+    unittest.main()

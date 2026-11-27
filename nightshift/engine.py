@@ -11,7 +11,7 @@ from pathlib import Path
 from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, query
 
 from . import goals as goals_mod
-from . import reporting, rollen, selfopt
+from . import kimi_cli, reporting, rollen, selfopt
 from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_of, tasks_block
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
@@ -231,6 +231,13 @@ async def run_night(company_path: Path, settings: Settings,
             company.max_turns = max(5, int(float(role["max_schritte"])))
     if on_demand:
         company.max_turns = min(company.max_turns, AUFTRAG_MAX_TURNS)
+    use_kimi_cli = role is not None and role.get("ausfuehrer") == "kimi-abo"
+    if use_kimi_cli:
+        ok, why = kimi_cli.ready()
+        if not ok:
+            if zander:
+                zander.heartbeat("fehler", current_task=why[:200])
+            return {"skipped": f"{company.slug}: {why}"}
     if not ledger.budget_ok():
         reporting.send_alert(settings, company,
                              f"Monthly budget exhausted "
@@ -312,7 +319,16 @@ async def run_night(company_path: Path, settings: Settings,
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
     try:
-        result = await run_agent(prompt, options, verbose, on_message=recorder)
+        if use_kimi_cli:   # Kimi Code CLI mit dem Abo; Zander über MCP, keine In-Process-Werkzeuge der Firma
+            access = "kimi-abo"
+            result = await kimi_cli.run(prompt, options.system_prompt, cwd=company.path,
+                                        zander_mcp=zander_mcp_server(company.slug), env=env,
+                                        model=str(role.get("modell") or "") or None, verbose=verbose,
+                                        recorder=recorder)
+            if result["limit"]:
+                raise RuntimeError(f"{result['limit']} (Limit erreicht, Übergabe)")
+        else:
+            result = await run_agent(prompt, options, verbose, on_message=recorder)
         transcript += result["transcript"]
         if result["limit"] and settings.fallback_ready:
             # Abo-Limit erreicht: dieselbe Nacht über Kimi fortsetzen
