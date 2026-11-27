@@ -8,11 +8,11 @@ import os
 from datetime import date, datetime
 from pathlib import Path
 
-from claude_agent_sdk import ClaudeAgentOptions, query
+from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, query
 
 from . import goals as goals_mod
-from . import reporting, selfopt
-from .zander_client import ZanderClient, summary_of, tasks_block
+from . import reporting, rollen, selfopt
+from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_of, tasks_block
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
 from .ledger import Ledger
@@ -71,11 +71,17 @@ def hits_limit(message) -> str:
     return ""
 
 
-async def run_agent(prompt: str, options, verbose: bool = True) -> dict:
-    """Eine Agent-Sitzung. -> {final_text, cost_usd, turns, transcript, limit}. `limit` ist ein Grund oder ''."""
+async def run_agent(prompt: str, options, verbose: bool = True, on_message=None) -> dict:
+    """Eine Agent-Sitzung. -> {final_text, cost_usd, turns, transcript, limit}. `limit` ist ein Grund oder ''.
+    `on_message(message)`: sieht jede Nachricht mit (z. B. rollen.StepRecorder für Zander)."""
     out = {"final_text": "", "cost_usd": 0.0, "turns": 0, "transcript": [], "limit": ""}
     async for message in query(prompt=prompt, options=options):
         kind = type(message).__name__
+        if on_message is not None:
+            try:
+                on_message(message)
+            except Exception as exc:  # noqa: BLE001 – Mitschreiben darf den Lauf nie stören
+                print(f"[warn] Schritt nicht mitgeschrieben: {exc}")
         reason = hits_limit(message)
         if reason and not out["limit"]:
             out["limit"] = reason
@@ -104,7 +110,7 @@ FALLBACK_NOTE = ("\n\nNote: an earlier attempt tonight stopped because the prima
                  "Read STATE.md and today's journal first and continue from there instead of starting over.")
 
 
-def _system_prompt(settings: Settings, company: Company, ledger: Ledger) -> str:
+def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: dict | None = None) -> str:
     base = (PROMPTS_DIR / "ceo.md").read_text(encoding="utf-8")
     standards_file = PROMPTS_DIR / "standards.md"
     if standards_file.exists():
@@ -136,6 +142,10 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger) -> str:
 """
 
     overrides = ""
+    if role and str(role.get("anweisung") or "").strip():
+        # Die Rolle aus Zander trägt Auftrag, Arbeitsweise und Gelerntes; lokale Overrides nur ohne Zander
+        return base + profile + goals_mod.goals_block(company) + index_block(load_skills(company.skills)) \
+            + rollen.role_block(role)
     if company.overrides_file.exists():
         text = company.overrides_file.read_text(encoding="utf-8").strip()
         if text:
@@ -163,13 +173,36 @@ tonight's journal to journal/{today}.md (create it; format per protocol).
 emailed to the owner verbatim.
 {extra}"""
 
+AUFTRAG_PROMPT = """On-demand run for {name} — {today}, started because the owner asked for this now.
+
+Do only the task(s) below, nothing else from your nightly protocol:
+1. Orient briefly: STATE.md and the last journal entry, only as far as the task needs.
+2. Do the task with your subagents and tools. Ship a real result (a file in workspace/ or a clear answer).
+3. Record: update STATE.md if something changed and write journal/{stem}.md (short).
+4. Your FINAL message is the result for the owner: what you did, what came out, what is open.
+{extra}"""
+
+AUFTRAG_MAX_TURNS = 40
+
+
+def _subagent(description: str, prompt: str, model: str | None):
+    """Unteragent aus einer Kindrolle; ein Modell nur, wenn das SDK es kennt (Alias oder claude-…)."""
+    if model and (model in ("sonnet", "opus", "haiku", "inherit") or model.startswith("claude-")):
+        return AgentDefinition(description=description, prompt=prompt, model=model)
+    return AgentDefinition(description=description, prompt=prompt)
+
 
 async def run_night(company_path: Path, settings: Settings,
-                    extra_task: str = "", verbose: bool = True) -> dict:
-    """Execute one full nightly run for a company. Returns a result summary."""
+                    extra_task: str = "", verbose: bool = True, modus: str = "nacht") -> dict:
+    """Execute one run for a company. Returns a result summary.
+
+    modus "nacht": der Nachtlauf (Protokoll, Reflexion, Gelerntes). modus "auftrag": Lauf auf Abruf nur für die
+    sofortigen Aufträge aus Zander (oder extra_task), kurz, ohne Reflexion; ohne Auftrag kein Lauf."""
     company = load_company(company_path)
     ledger = Ledger(company)
     today = date.today().isoformat()
+    on_demand = modus == "auftrag"
+    stem = f"{today}-auftrag-{datetime.now():%H%M%S}" if on_demand else today
 
     if company.paused:
         return {"skipped": f"{company.slug} is paused (PAUSED file present)."}
@@ -187,6 +220,16 @@ async def run_night(company_path: Path, settings: Settings,
             return {"skipped": f"{company.slug}: daily budget set in Zander is used up."}
         if control.get("autonomy") in ("draft", "full"):
             company.autonomy = control["autonomy"]
+    role = zander.rolle() if zander else None
+    if role is not None:
+        if role.get("aktiv") is False:
+            return {"skipped": f"{company.slug}: role is inactive in Zander."}
+        if role.get("modell"):
+            company.model = str(role["modell"])
+        if role.get("max_schritte"):
+            company.max_turns = max(5, int(float(role["max_schritte"])))
+    if on_demand:
+        company.max_turns = min(company.max_turns, AUFTRAG_MAX_TURNS)
     if not ledger.budget_ok():
         reporting.send_alert(settings, company,
                              f"Monthly budget exhausted "
@@ -208,13 +251,13 @@ async def run_night(company_path: Path, settings: Settings,
             env[key] = os.environ[key]
 
     options = ClaudeAgentOptions(
-        system_prompt=_system_prompt(settings, company, ledger),
+        system_prompt=_system_prompt(settings, company, ledger, role),
         model=company.model or settings.model,
         cwd=str(company.path),
         permission_mode="bypassPermissions",
         max_turns=company.max_turns,
         mcp_servers=mcp_servers,
-        agents=load_subagents(),
+        agents=rollen.merge_subagents(load_subagents(), role, _subagent),
         env=env,
         setting_sources=[],
     )
@@ -222,10 +265,16 @@ async def run_night(company_path: Path, settings: Settings,
     extra = (f"\nAdditional directive from the owner (do this first): {extra_task}"
              if extra_task else "")
     if zander and ledger.budget_ok():
-        zander_tasks = zander.claim_tasks(5)
+        zander_tasks = zander.claim_tasks(5, modus="sofort" if on_demand else None)
         extra += tasks_block(zander_tasks)
+    if on_demand and not zander_tasks and not extra_task:
+        return {"skipped": f"{company.slug}: no on-demand task waiting."}
+    if zander:
+        extra += REPORT_NOTE.format(today=stem)
     weekly_file = PROMPTS_DIR / "weekly_review.md"
-    if goals_mod.is_review_day(company) and weekly_file.exists():
+    if on_demand:
+        prompt = AUFTRAG_PROMPT.format(name=company.name, today=today, stem=stem, extra=extra)
+    elif goals_mod.is_review_day(company) and weekly_file.exists():
         prompt = weekly_file.read_text(encoding="utf-8").format(
             name=company.name, today=today, extra=extra)
     else:
@@ -233,17 +282,20 @@ async def run_night(company_path: Path, settings: Settings,
 
     started = datetime.now()
     transcript: list[str] = []
-    external_id = f"{company.slug}:{today}"
+    external_id = f"{company.slug}:{stem}"
+    title = f"{'Auftrag' if on_demand else 'Nachtlauf'} {company.name} {today}"
     run_id = None
     if zander:
-        run_id = zander.start_run(external_id=external_id, title=f"Nachtlauf {company.name} {today}",
-                                  meta={"autonomy": company.autonomy, "tasks": [t["id"] for t in zander_tasks]})
-        zander.heartbeat("laeuft", current_task=f"Nachtlauf {today}", autonomy=company.autonomy)
+        run_id = zander.start_run(external_id=external_id, title=title, modus=modus,
+                                  meta={"autonomy": company.autonomy, "tasks": [t["id"] for t in zander_tasks],
+                                        "rolle": bool(role)})
+        zander.heartbeat("laeuft", current_task=title, autonomy=company.autonomy)
+    recorder = rollen.StepRecorder(zander, run_id)
 
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
     try:
-        result = await run_agent(prompt, options, verbose)
+        result = await run_agent(prompt, options, verbose, on_message=recorder)
         transcript += result["transcript"]
         if result["limit"] and settings.fallback_ready:
             # Abo-Limit erreicht: dieselbe Nacht über Kimi fortsetzen
@@ -252,18 +304,21 @@ async def run_night(company_path: Path, settings: Settings,
             fallback_env = {**env, **settings.fallback_env()}
             fallback = dataclasses.replace(options, model=settings.fallback_model, env=fallback_env)
             first_cost = result["cost_usd"] if not settings.subscription else 0.0
-            result = await run_agent(prompt + FALLBACK_NOTE, fallback, verbose)
+            result = await run_agent(prompt + FALLBACK_NOTE, fallback, verbose, on_message=recorder)
             transcript += result["transcript"]
             result["cost_usd"] += first_cost
             access, reflect_env = "kimi", settings.fallback_env()
         elif result["limit"]:
             raise RuntimeError(f"{result['limit']}; kein Rückfall eingerichtet (KIMI_API_TOKEN fehlt)")
     except Exception as exc:
+        recorder.result(f"Abgebrochen: {type(exc).__name__}: {exc}", error=True)
         if zander:  # Zander erfährt vom Abbruch; die Aufträge gehen als fehlgeschlagen zurück
             zander.report(run_id=run_id, external_id=external_id, status="fehler",
-                          title=f"Nachtlauf {company.name} {today}",
+                          title=title,
                           summary=f"Abgebrochen: {type(exc).__name__}: {exc}"[:600],
-                          report="\n\n".join(transcript)[-20000:], meta={"company": company.slug})
+                          report="\n\n".join(transcript)[-20000:], meta={"company": company.slug},
+                          struktur={"betrieb": {"fehler": f"{type(exc).__name__}: {exc}"[:300],
+                                                "zugang": access}})
             for t in zander_tasks:
                 zander.task_done(t["id"], status="fehler", result="Nachtlauf abgebrochen", run_id=run_id)
             zander.heartbeat("fehler", current_task="")
@@ -278,22 +333,26 @@ async def run_night(company_path: Path, settings: Settings,
     # Raw transcript for debugging
     raw_dir = company.journal / "raw"
     raw_dir.mkdir(exist_ok=True)
-    (raw_dir / f"{today}.log").write_text("\n\n".join(transcript), encoding="utf-8")
+    (raw_dir / f"{stem}.log").write_text("\n\n".join(transcript), encoding="utf-8")
+    recorder.result(final_text or "(keine Schlussnachricht)")
 
     # Guarantee a journal entry exists even if the agent failed to write one
-    journal_file = company.journal / f"{today}.md"
+    journal_file = company.journal / f"{stem}.md"
     if not journal_file.exists():
         journal_file.write_text(
-            f"# {today} (engine fallback)\n\nThe agent did not write a journal "
+            f"# {stem} (engine fallback)\n\nThe agent did not write a journal "
             f"entry. Final message:\n\n{final_text}\n", encoding="utf-8")
 
-    # Self-optimization pass (separate cheap call, no tools)
-    reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env)
+    # Self-optimization pass (separate cheap call, no tools) – nur nachts; das Gelernte geht an die Rolle in Zander
+    reflection = {} if on_demand else await selfopt.reflect(settings, company, journal_file, env=reflect_env)
+    if zander and role is not None and str(reflection.get("overrides_md") or "").strip():
+        zander.gelernt(str(reflection["overrides_md"]))
 
     duration_min = (datetime.now() - started).total_seconds() / 60
     run_meta = {
         "company": company.slug,
         "date": today,
+        "modus": modus,
         "cost_usd": round(cost_usd, 4),
         "turns": num_turns,
         "duration_min": round(duration_min, 1),
@@ -305,10 +364,16 @@ async def run_night(company_path: Path, settings: Settings,
 
     reporting.send_morning_report(settings, company, final_text, run_meta, reflection)
     if zander:
-        zander.report(run_id=run_id, external_id=external_id, status="fertig", title=f"Nachtlauf {company.name} {today}",
+        struktur = load_structured(company.journal, stem)
+        struktur["betrieb"] = {**(struktur.get("betrieb") or {}),
+                               **{k: run_meta[k] for k in ("zugang", "turns", "duration_min", "cost_usd",
+                                                           "gegenwert_usd") if run_meta.get(k) is not None}}
+        zander.report(run_id=run_id, external_id=external_id, status="fertig", title=title,
                       summary=summary_of(final_text, reflection), report=final_text, cost_usd=cost_usd,
-                      turns=num_turns, grade=reflection.get("grade"), meta=run_meta)
+                      turns=num_turns, grade=reflection.get("grade"), meta=run_meta, struktur=struktur)
         for t in zander_tasks:
-            zander.task_done(t["id"], result="Im Nachtlauf bearbeitet, Ergebnis im Bericht.", run_id=run_id)
+            done = (final_text or "")[:4000] if on_demand else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
+            zander.task_done(t["id"], result=done, run_id=run_id)
+        rollen.mirror(zander, company)
         zander.heartbeat("bereit", current_task="")
     return run_meta

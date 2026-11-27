@@ -1,0 +1,219 @@
+"""Nightshift als Arbeitsmodus einer Rolle aus Zander: Rolle laden, Unteragenten, Schritte, Lauf auf Abruf,
+Gelerntes, Spiegel, Firmen aus Zander, Nachtzeit je Rolle.
+
+Run:  python -m unittest tests.test_rollen
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from nightshift import engine, rollen, scheduler  # noqa: E402
+from nightshift.config import TEMPLATE_DIR, Settings  # noqa: E402
+
+
+@dataclass
+class TextBlock:
+    text: str
+
+
+@dataclass
+class ToolUseBlock:
+    name: str
+    input: dict = field(default_factory=dict)
+
+
+@dataclass
+class AssistantMessage:
+    content: list = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass
+class ResultMessage:
+    result: str = ""
+    total_cost_usd: float = 0.0
+    num_turns: int = 0
+    is_error: bool = False
+    api_error_status: int | None = None
+
+
+ROLE = {"slug": "nightshift/testprojekt", "titel": "Testprojekt", "aktiv": True,
+        "anweisung": "## Auftrag\nZander verbessern.\n\n## Gelernt\n- Belege zuerst",
+        "unteragenten": [{"name": "forschung", "beschreibung": "Quellen lesen", "anweisung": "Lies Quellen.",
+                          "modell": "gpt-x"}],
+        "zustaendig": [{"id": 51, "titel": "Zander und Mi"}], "max_schritte": 30}
+
+
+class FakeZander:
+    def __init__(self, tasks=None, role=ROLE):
+        self.tasks = tasks or []
+        self.role = role
+        self.calls: list[tuple] = []
+
+    def heartbeat(self, status="bereit", **kw):
+        self.calls.append(("heartbeat", status))
+        return {"paused": False}
+
+    def rolle(self):
+        return self.role
+
+    def claim_tasks(self, limit=5, modus=None):
+        self.calls.append(("claim", modus))
+        return [t for t in self.tasks if modus is None or t.get("modus") == modus]
+
+    def start_run(self, **kw):
+        self.calls.append(("start_run", kw.get("modus"), kw.get("external_id")))
+        return 7
+
+    def schritte(self, run_id, steps):
+        self.calls.append(("schritte", run_id, list(steps)))
+
+    def report(self, **kw):
+        self.calls.append(("report", kw.get("title"), kw.get("status")))
+        return {}
+
+    def task_done(self, task_id, **kw):
+        self.calls.append(("task_done", task_id, kw.get("result")))
+
+    def gelernt(self, text):
+        self.calls.append(("gelernt", text))
+
+    def spiegel(self, data):
+        self.calls.append(("spiegel", sorted(data)))
+
+    def of(self, name):
+        return [c for c in self.calls if c[0] == name]
+
+
+class PiecesTest(unittest.TestCase):
+    def test_role_block_and_subagents(self):
+        block = rollen.role_block(ROLE)
+        self.assertIn("Zander verbessern.", block)
+        self.assertIn("Responsible for: Zander und Mi", block)
+        self.assertEqual(rollen.role_block(None), "")
+        merged = rollen.merge_subagents({"research": "alt"}, ROLE, lambda d, p, m: (d, p, m))
+        self.assertEqual(merged["research"], "alt")
+        self.assertEqual(merged["forschung"], ("Quellen lesen", "Lies Quellen.", "gpt-x"))
+        # das SDK bekommt nur Modelle, die es kennt
+        self.assertIsNone(engine._subagent("d", "p", "gpt-x").model)
+        self.assertEqual(engine._subagent("d", "p", "haiku").model, "haiku")
+
+    def test_step_recorder_batches_and_redacts(self):
+        z = FakeZander()
+        rec = rollen.StepRecorder(z, 7)
+        rec(AssistantMessage([TextBlock("Ich lese STATE.md\nmehr")]))
+        rec(AssistantMessage([ToolUseBlock("Read", {"file_path": "STATE.md"})]))
+        rec(AssistantMessage([ToolUseBlock("Task", {"subagent_type": "forschung", "description": "Quellen",
+                                                    "prompt": "nutze token=sk-abcdefghijkl1234"})]))
+        rec.result("Fertig: drei Belege")
+        steps = [s for c in z.of("schritte") for s in c[2]]
+        self.assertEqual([s["art"] for s in steps], ["denken", "werkzeug", "unteragent", "ergebnis"])
+        self.assertEqual(steps[1]["titel"], "Read STATE.md")
+        self.assertEqual(steps[2]["rolle"], "forschung")
+        self.assertNotIn("sk-abcdefghijkl1234", steps[2]["detail"])
+
+    def test_companies_from_zander_and_night_time(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            roles = [{"firma": "monsterumbau", "titel": "Monsterumbau", "aktiv": True, "auftrag": "Fachwerkhaus umbauen",
+                      "zustaendig": ["Monsterumbau"], "nacht_um": "03:15"},
+                     {"firma": "aus", "titel": "Aus", "aktiv": False}, {"firma": "../böse", "aktiv": True}]
+            self.assertEqual(rollen.ensure_companies(roles, tmp, TEMPLATE_DIR), ["monsterumbau"])
+            yaml_text = (tmp / "monsterumbau" / "company.yaml").read_text(encoding="utf-8")
+            self.assertIn("name: Monsterumbau", yaml_text)
+            self.assertIn("Fachwerkhaus umbauen", yaml_text)
+            self.assertIn("mode: interesse", yaml_text)
+            self.assertEqual(rollen.ensure_companies(roles, tmp, TEMPLATE_DIR), [])     # nur einmal
+            self.assertEqual(rollen.night_time(roles, "monsterumbau"), "03:15")
+            self.assertIsNone(rollen.night_time(roles, "aus"))
+            at = scheduler._target_time(Settings(run_at="02:00"), 3, date(2026, 11, 28), "03:15")
+            self.assertEqual((at.hour, at.minute), (3, 15))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class RoleRunTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.company = self.tmp / "testprojekt"
+        shutil.copytree(TEMPLATE_DIR, self.company)
+        (self.company / "prompt_overrides" / "OVERRIDES.md").write_text("LOKALER OVERRIDE", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, zander, modus, *, reflection=None):
+        seen = []
+
+        async def fake_query(prompt, options):
+            seen.append({"prompt": prompt, "system": options.system_prompt, "agents": options.agents,
+                         "max_turns": options.max_turns})
+            yield AssistantMessage([ToolUseBlock("Read", {"file_path": "STATE.md"})])
+            yield ResultMessage(result="Ergebnis: drei Belege gefunden", num_turns=4)
+
+        async def fake_reflect(*a, **k):
+            return reflection or {}
+
+        settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+        with mock.patch.object(engine, "query", fake_query), \
+                mock.patch.object(engine.selfopt, "reflect", fake_reflect), \
+                mock.patch.object(engine.reporting, "send_morning_report", lambda *a, **k: None), \
+                mock.patch.object(engine.ZanderClient, "from_env", lambda slug=None: zander):
+            meta = asyncio.run(engine.run_night(self.company, settings, verbose=False, modus=modus))
+        return meta, seen
+
+    def test_on_demand_without_task_does_not_run(self):
+        z = FakeZander(tasks=[{"id": 1, "directive": "nachts", "modus": "nacht"}])
+        meta, seen = self._run(z, "auftrag")
+        self.assertIn("skipped", meta)
+        self.assertEqual(seen, [])
+
+    def test_on_demand_run_follows_role_and_reports_back(self):
+        z = FakeZander(tasks=[{"id": 5, "directive": "Belege für SPEC-03 finden", "modus": "sofort"}])
+        meta, seen = self._run(z, "auftrag")
+        self.assertEqual(meta["modus"], "auftrag")
+        run = seen[0]
+        self.assertTrue(run["prompt"].startswith("On-demand run"))
+        self.assertIn("Belege für SPEC-03 finden", run["prompt"])
+        self.assertIn("Zander verbessern.", run["system"])
+        self.assertNotIn("LOKALER OVERRIDE", run["system"])          # die Rolle ersetzt lokale Overrides
+        self.assertIn("forschung", run["agents"])
+        self.assertLessEqual(run["max_turns"], engine.AUFTRAG_MAX_TURNS)
+        self.assertEqual(z.of("start_run")[0][1], "auftrag")
+        steps = [s for c in z.of("schritte") for s in c[2]]
+        self.assertEqual([s["art"] for s in steps], ["werkzeug", "ergebnis"])
+        self.assertEqual(z.of("task_done"), [("task_done", 5, "Ergebnis: drei Belege gefunden")])
+        self.assertEqual(z.of("gelernt"), [])                         # Reflexion nur nachts
+        self.assertTrue(z.of("spiegel"))
+        # das Journal blockiert den Nachtlauf nicht
+        self.assertFalse((self.company / "journal" / f"{date.today().isoformat()}.md").exists())
+
+    def test_night_run_sends_learned_to_role(self):
+        z = FakeZander()
+        meta, seen = self._run(z, "nacht", reflection={"grade": 7, "overrides_md": "- Kürzer berichten"})
+        self.assertEqual(meta["modus"], "nacht")
+        self.assertTrue(seen[0]["prompt"].startswith("Tonight's run") or "Weekly" in seen[0]["prompt"])
+        self.assertEqual(seen[0]["max_turns"], 30)                    # aus der Rolle
+        self.assertEqual(z.of("gelernt"), [("gelernt", "- Kürzer berichten")])
+        self.assertTrue((self.company / "journal" / f"{date.today().isoformat()}.md").exists())
+
+    def test_inactive_role_skips(self):
+        z = FakeZander(role={**ROLE, "aktiv": False})
+        meta, seen = self._run(z, "nacht")
+        self.assertIn("inactive", meta["skipped"])
+
+
+if __name__ == "__main__":
+    unittest.main()

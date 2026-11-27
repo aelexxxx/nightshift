@@ -10,8 +10,9 @@ Umgebung (.env):
                    <ZANDER_AGENT>/<firma>, damit Zander Läufe und Aufträge je Firma zeigt.
 
 Was Zander steuert: Pausieren (der Lauf entfällt), Tagesbudget (verbraucht -> Lauf entfällt), Autonomie
-(draft/full überschreibt company.yaml für diesen Lauf)
-und Aufträge, die Alex im Dashboard oder per Telegram gibt (sie werden zur Direktive des Laufs).
+(draft/full überschreibt company.yaml für diesen Lauf), Aufträge, die Alex im Dashboard oder per Telegram gibt (sie
+werden zur Direktive des Laufs; „sofort“ startet einen Lauf auf Abruf), und über das Organigramm die Rolle selbst:
+Anweisung, Unteragenten, Nachtzeit, Modell. Nightshift ist der Arbeitsmodus dieser Rolle.
 """
 
 from __future__ import annotations
@@ -73,6 +74,46 @@ class ZanderClient:
             print(f"[warn] Zander {path} nicht erreichbar: {exc}")
         return None
 
+    def _get(self, path: str, params: dict | None = None) -> dict | None:
+        from urllib.parse import urlencode
+        query = urlencode({**(params or {}), "agent": self.agent})
+        req = urllib.request.Request(
+            f"{self.url}{path}?{query}", method="GET",
+            headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json",
+                     "X-Zander-Agent": self.agent, "User-Agent": "nightshift-zander/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 – Adresse aus der eigenen .env
+                return json.loads(resp.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            print(f"[warn] Zander {path}: HTTP {exc.code}")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            print(f"[warn] Zander {path} nicht erreichbar: {exc}")
+        return None
+
+    # ── Organigramm: die Rolle in Zander ist die Quelle der Anweisung ──
+    def rolle(self) -> dict | None:
+        """Die Rolle dieser Firma: {anweisung, gelernt, unteragenten: [{name, beschreibung, anweisung, modell}],
+        modi, nacht_um, modell, max_schritte, aktiv, zustaendig}. None, wenn Zander nicht antwortet."""
+        res = self._get("/api/agents/rolle")
+        return res if isinstance(res, dict) and res.get("slug") else None
+
+    def rollen(self) -> list[dict]:
+        """Alle Firmen dieses Hauptkontos: [{slug, firma, titel, aktiv, modi, nacht_um, auftrag, …}]."""
+        res = self._get("/api/agents/rollen")
+        items = (res or {}).get("rollen") or []
+        return [r for r in items if isinstance(r, dict) and r.get("firma")]
+
+    def schritte(self, run_id: int | None, steps: list[dict]) -> None:
+        if run_id and steps:
+            self._post(f"/api/agents/runs/{int(run_id)}/schritte", {"schritte": steps[:200]})
+
+    def gelernt(self, text: str) -> None:
+        if text.strip():
+            self._post("/api/agents/rolle/gelernt", {"text": text[:3000]})
+
+    def spiegel(self, data: dict) -> None:
+        self._post("/api/agents/spiegel", {k: str(v)[:4000] for k, v in data.items() if v})
+
     # ── Agent ──
     def heartbeat(self, status: str = "bereit", *, current_task: str = "", autonomy: str | None = None,
                   name: str | None = None, project: str | None = None, meta: dict | None = None) -> dict:
@@ -89,17 +130,22 @@ class ZanderClient:
             body["meta"] = meta
         return self._post("/api/agents/heartbeat", body) or {}
 
-    def start_run(self, *, external_id: str, title: str, meta: dict | None = None) -> int | None:
-        res = self._post("/api/agents/runs", {"external_id": external_id, "title": title[:300], "meta": meta or {}})
+    def start_run(self, *, external_id: str, title: str, meta: dict | None = None, modus: str = "nacht") -> int | None:
+        res = self._post("/api/agents/runs", {"external_id": external_id, "title": title[:300], "meta": meta or {},
+                                              "modus": modus})
         return res.get("run_id") if res else None
 
     def report(self, *, run_id: int | None, external_id: str, status: str = "fertig", title: str = "",
                summary: str = "", report: str = "", cost_usd: float = 0.0, turns: int = 0,
-               grade: float | None = None, meta: dict | None = None) -> dict:
-        """Lauf abschließen. Zander legt den Bericht als Quelle ab; daraus werden Fakten und Aufgaben."""
+               grade: float | None = None, meta: dict | None = None, struktur: dict | None = None) -> dict:
+        """Lauf abschließen. Zander legt den Bericht als Quelle ab, zerlegt ihn aber nicht: Wissen kommt nur aus
+        `struktur["ergebnisse"]`, Fragen und Aufgaben für Alex werden Freigaben, Betrieb bleibt am Lauf."""
         body = {"run_id": run_id, "external_id": external_id, "status": status, "title": title[:300],
                 "summary": summary[:2000], "report": report[:200_000], "cost_usd": round(float(cost_usd or 0), 4),
                 "turns": int(turns or 0), "meta": meta or {}}
+        for key in STRUCTURED_KEYS:
+            if struktur and struktur.get(key):
+                body[key] = struktur[key]
         if grade is not None:
             try:
                 body["grade"] = float(grade)
@@ -107,14 +153,51 @@ class ZanderClient:
                 pass
         return self._post("/api/agents/report", body) or {}
 
-    def claim_tasks(self, limit: int = 5) -> list[dict]:
-        """Offene Aufträge abholen: [{id, directive, project}] (leer, wenn pausiert oder nichts da)."""
-        res = self._post("/api/agents/tasks/claim", {"limit": limit})
+    def claim_tasks(self, limit: int = 5, modus: str | None = None) -> list[dict]:
+        """Offene Aufträge abholen: [{id, directive, project, modus}] (leer, wenn pausiert oder nichts da).
+        `modus="sofort"`: nur Aufträge, die jetzt laufen sollen."""
+        body: dict = {"limit": limit}
+        if modus:
+            body["modus"] = modus
+        res = self._post("/api/agents/tasks/claim", body)
         tasks = (res or {}).get("tasks") or []
         return [t for t in tasks if isinstance(t, dict) and t.get("id") and t.get("directive")]
 
     def task_done(self, task_id: int, *, status: str = "erledigt", result: str = "", run_id: int | None = None) -> None:
         self._post(f"/api/agents/tasks/{int(task_id)}/done", {"status": status, "result": result[:8000], "run_id": run_id})
+
+
+STRUCTURED_KEYS = ("ergebnisse", "fragen_an_alex", "aufgaben_fuer_alex", "artefakte", "kennzahlen", "betrieb")
+
+REPORT_NOTE = """
+For the owner's knowledge system Zander, also write journal/{today}.zander.json (UTF-8, valid JSON, German text):
+{{"ergebnisse": [{{"text": "one self-contained sentence", "art": "wissen", "thema": "short topic",
+                   "belege": ["author year, title or URL"]}}],
+  "fragen_an_alex": ["a question only the owner can answer"],
+  "aufgaben_fuer_alex": [{{"titel": "a task for the owner himself", "faellig": "YYYY-MM-DD or empty"}}],
+  "artefakte": [{{"pfad": "workspace/...", "titel": "...", "zusammenfassung": "one sentence"}}],
+  "kennzahlen": {{"kpi_name": 0}}}}
+Rules for this file:
+- "ergebnisse": only knowledge worth keeping in a year: claims, numbers, definitions and results from what you read
+  or computed tonight, each with its source. Name who says it (the author, or "Nightshift berechnet"), never "ich",
+  and never attribute your own work to the owner. Nothing about operations: no budget, limits, costs, files written,
+  progress counts or plans. At most 8; an empty list is fine.
+- "aufgaben_fuer_alex": only what the owner must do himself (at most 3). Your own next steps stay in STATE.md.
+- "fragen_an_alex": at most 3, only questions that block or steer your work.
+"""
+
+
+def load_structured(journal_dir, today: str) -> dict:
+    """journal/<today>.zander.json lesen; fehlt oder kaputt: leer (Zander bekommt dann nur den Text)."""
+    import json
+    path = journal_dir / f"{today}.zander.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in STRUCTURED_KEYS if k in data and isinstance(data[k], (list, dict))}
 
 
 def tasks_block(tasks: list[dict]) -> str:

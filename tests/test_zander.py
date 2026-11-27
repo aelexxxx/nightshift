@@ -34,6 +34,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def do_GET(self):  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        type(self).calls.append({"path": path, "query": self.path.partition("?")[2],
+                                 "agent_header": self.headers.get("X-Zander-Agent")})
+        status, payload = type(self).responses.get(path, (200, {}))
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def log_message(self, *args):  # still
         pass
 
@@ -122,6 +134,27 @@ class ZanderClientTest(unittest.TestCase):
         self.assertEqual(tasks_block([]), "")
         self.assertEqual(summary_of("# Morning Report\n\n- Tests erweitert\n- Fehler behoben\n- Rest"), "Morning Report Tests erweitert Fehler behoben")
         self.assertEqual(summary_of("x", {"summary": "Reflexion"}), "Reflexion")
+
+
+    def test_role_steps_and_on_demand_claim(self):
+        c = self.client("zander-mi")
+        _Handler.responses["/api/agents/rolle"] = (200, {"slug": "nightshift/zander-mi", "anweisung": "## Auftrag"})
+        _Handler.responses["/api/agents/rollen"] = (200, {"rollen": [{"firma": "zander-mi"}, {"x": 1}]})
+        self.assertEqual(c.rolle()["anweisung"], "## Auftrag")
+        get = [x for x in _Handler.calls if x["path"] == "/api/agents/rolle"][0]
+        self.assertEqual(get["agent_header"], "nightshift/zander-mi")
+        self.assertIn("agent=nightshift%2Fzander-mi", get["query"])
+        self.assertEqual([r["firma"] for r in c.rollen()], ["zander-mi"])
+        _Handler.responses["/api/agents/rolle"] = (404, {"error": "nicht da"})
+        self.assertIsNone(c.rolle())
+        c.schritte(7, [{"art": "werkzeug", "titel": "Read"}])
+        c.schritte(None, [{"titel": "ohne Lauf"}])
+        c.claim_tasks(3, modus="sofort")
+        c.start_run(external_id="x", title="t", modus="auftrag")
+        posts = {x["path"]: x["body"] for x in _Handler.calls if "body" in x}
+        self.assertEqual(posts["/api/agents/runs/7/schritte"]["schritte"][0]["titel"], "Read")
+        self.assertEqual(posts["/api/agents/tasks/claim"]["modus"], "sofort")
+        self.assertEqual(posts["/api/agents/runs"]["modus"], "auftrag")
 
 
 if __name__ == "__main__":

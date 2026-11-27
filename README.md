@@ -207,6 +207,28 @@ If a Zander project has exactly the company's name, the agent and its reports
 are linked to it. Code: `nightshift/zander_client.py` (stdlib only), tests:
 `python -m unittest tests.test_zander`.
 
+### Nightshift as the working mode of a role (Zander's Organigramm)
+
+In Zander every company is a **role** in the Organigramm (`nightshift/<company>`). The role is the source of the
+instructions; Nightshift executes them:
+
+- **Instructions**: at the start of a run Nightshift loads the role (`GET /api/agents/rolle`): task, way of working
+  and what the role has learned, inherited down the tree. It replaces the local `OVERRIDES.md` in the system prompt
+  (without Zander, the local files apply as before). Child roles become subagents; `max_schritte` and `modell` of
+  the role override `company.yaml`.
+- **Modes**: *nacht* is the nightly run at the role's `nacht_um` (else `NIGHTSHIFT_RUN_AT` with stagger).
+  *auftrag* is a run on demand: tasks given in Zander with mode *sofort* start one within a minute (the daemon
+  checks every 60 s); it does only those tasks, at most 40 turns, no reflection, and does not block the nightly run.
+- **Steps**: tool calls, subagent calls and the result are sent as steps of the run
+  (`POST /api/agents/runs/<id>/schritte`), visible in Zander's Organigramm under *Arbeit*. Secrets are cut out.
+- **Learned**: the nightly reflection writes the role's `## Gelernt` in Zander instead of `OVERRIDES.md`.
+- **Mirror**: after each run STATE.md, LESSONS.md, KPIs and goals are mirrored to the role, so Alex can talk to
+  the role in Zander's chat (`/mit <rolle>` in Telegram).
+- **New companies**: a new agent role accepted in Zander appears as a company folder by itself (from
+  `companies/_template`, mode `interesse`) at the next sync (every 10 minutes).
+
+Code: `nightshift/rollen.py`, tests: `python -m unittest tests.test_rollen`.
+
 ## Running on a server (Docker / Coolify)
 
 The repo ships a `Dockerfile`: Python 3.12, git, Node.js, a non-root user (the Agent SDK refuses

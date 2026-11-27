@@ -199,7 +199,7 @@ class DaemonSkipTest(unittest.TestCase):
 
             with mock.patch.object(scheduler, "list_companies", lambda: [company]), \
                     mock.patch.object(scheduler, "missed_today", lambda s, n: set()), \
-                    mock.patch.object(scheduler, "_target_time", lambda s, i, d: __import__("datetime").datetime.min), \
+                    mock.patch.object(scheduler, "_target_time", lambda s, i, d, at=None: __import__("datetime").datetime.min), \
                     mock.patch.object(scheduler, "run_night", fake_run), \
                     mock.patch.object(scheduler.asyncio, "sleep", stop):
                 with self.assertRaises(asyncio.CancelledError):
@@ -207,3 +207,27 @@ class DaemonSkipTest(unittest.TestCase):
             self.assertEqual(started, [])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class StructuredReportTest(unittest.TestCase):
+    def test_file_is_read_and_sent(self):
+        from nightshift import zander_client
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "2026-11-27.zander.json").write_text(
+                '{"ergebnisse": [{"text": "Bei Wiederholung zählt das Zeitmittel.", "art": "wissen"}],'
+                ' "fragen_an_alex": ["Weiter mit Kelly?"], "unbekannt": 1}', encoding="utf-8")
+            data = zander_client.load_structured(tmp, "2026-11-27")
+            self.assertEqual(set(data), {"ergebnisse", "fragen_an_alex"})
+            self.assertEqual(zander_client.load_structured(tmp, "2026-11-28"), {})
+            (tmp / "2026-11-29.zander.json").write_text("kein json", encoding="utf-8")
+            self.assertEqual(zander_client.load_structured(tmp, "2026-11-29"), {})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        sent = {}
+        client = zander_client.ZanderClient.__new__(zander_client.ZanderClient)
+        client._post = lambda path, body: sent.update(body) or {"ok": True}
+        client.report(run_id=1, external_id="x", summary="kurz", struktur={**data, "betrieb": {"turns": 3}})
+        self.assertEqual(sent["fragen_an_alex"], ["Weiter mit Kelly?"])
+        self.assertEqual(sent["betrieb"], {"turns": 3})
+        self.assertIn("journal/2026-11-27.zander.json", zander_client.REPORT_NOTE.format(today="2026-11-27"))
