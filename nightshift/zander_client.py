@@ -230,7 +230,7 @@ def tasks_block(tasks: list[dict]) -> str:
     lines = ["", "Directives from the owner via Zander (handle these first, report on each by its id "
              "in the Morning Report):"]
     for t in tasks:
-        directive = " ".join(str(t.get("directive", "")).split())[:1000]
+        directive = " ".join(str(t.get("directive", "")).split())[:6000]   # Werkstatt-Aufträge sind lang
         project = (t.get("project") or {}).get("title") if isinstance(t.get("project"), dict) else None
         lines.append(f"- [zander-task {t['id']}] {directive}" + (f" (project: {project})" if project else ""))
         state = str(t.get("arbeitsstand") or "").strip()
