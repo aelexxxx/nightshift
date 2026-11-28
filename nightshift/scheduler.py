@@ -69,7 +69,21 @@ def missed_today(settings: Settings, now: datetime) -> set[tuple[str, str]]:
             if now >= _target_time(settings, index, today)}
 
 
+def _bei_stopp_abbrechen() -> None:
+    """SIGTERM (Coolify stoppt den Container beim Deploy): den laufenden Lauf abbrechen, damit er seine Aufträge an
+    Zander übergibt (Arbeitsstand bleibt), statt nach der Gnadenfrist hart beendet zu werden."""
+    import signal
+    task = asyncio.current_task()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM,):
+        try:
+            loop.add_signal_handler(sig, task.cancel)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+
+
 async def daemon(settings: Settings) -> None:
+    _bei_stopp_abbrechen()
     print(f"nightshift daemon started — nightly runs at {settings.run_at}, "
           f"{STAGGER_MIN} min stagger. Ctrl-C to stop.")
     done: set[tuple[str, str]] = missed_today(settings, datetime.now())

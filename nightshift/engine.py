@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -105,6 +106,20 @@ async def run_agent(prompt: str, options, verbose: bool = True, on_message=None)
             out["cost_usd"] = float(getattr(message, "total_cost_usd", 0) or 0)
             out["turns"] = int(getattr(message, "num_turns", 0) or 0)
     return out
+
+
+LEBT_SEKUNDEN = 60
+
+
+async def _lebt(zander, run_id: int, title: str) -> None:
+    """Herzschlag des Laufs: Zander weiß, dass er noch arbeitet. Bleibt er aus (Neustart, Absturz), öffnet Zanders
+    Watchdog die Aufträge wieder."""
+    while True:
+        await asyncio.sleep(LEBT_SEKUNDEN)
+        try:
+            await asyncio.to_thread(zander.heartbeat, "laeuft", current_task=title, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 – der Herzschlag darf den Lauf nie stören
+            print(f"[warn] Herzschlag: {exc}")
 
 
 FALLBACK_NOTE = ("\n\nNote: an earlier attempt tonight stopped because the primary model hit its usage limit. "
@@ -312,9 +327,10 @@ async def run_night(company_path: Path, settings: Settings,
     if zander:
         run_id = zander.start_run(external_id=external_id, title=title, modus=modus,
                                   meta={"autonomy": company.autonomy, "tasks": [t["id"] for t in zander_tasks],
-                                        "rolle": bool(role)})
-        zander.heartbeat("laeuft", current_task=title, autonomy=company.autonomy)
+                                        "rolle": bool(role), "lebt": LEBT_SEKUNDEN})
+        zander.heartbeat("laeuft", current_task=title, autonomy=company.autonomy, run_id=run_id)
     recorder = rollen.StepRecorder(zander, run_id)
+    ping = asyncio.create_task(_lebt(zander, run_id, title)) if zander and run_id else None
 
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
@@ -343,7 +359,12 @@ async def run_night(company_path: Path, settings: Settings,
             access, reflect_env = "kimi", settings.fallback_env()
         elif result["limit"]:
             raise RuntimeError(f"{result['limit']}; kein Rückfall eingerichtet (KIMI_API_TOKEN fehlt)")
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
+        if ping:
+            ping.cancel()
+        neustart = isinstance(exc, asyncio.CancelledError)   # SIGTERM beim Deploy: sauber übergeben
+        if neustart:
+            exc = RuntimeError("Nightshift wird neu gestartet (Übergabe)")
         recorder.result(f"Abgebrochen: {type(exc).__name__}: {exc}", error=True)
         if zander:  # Zander erfährt vom Abbruch; die Aufträge gehen als fehlgeschlagen zurück
             zander.report(run_id=run_id, external_id=external_id, status="fehler",
@@ -353,7 +374,8 @@ async def run_night(company_path: Path, settings: Settings,
                           struktur={"betrieb": {"fehler": f"{type(exc).__name__}: {exc}"[:300],
                                                 "zugang": access}})
             # Am Limit: Übergabe statt Fehler (Zander öffnet den Auftrag mit Arbeitsstand für den nächsten Lauf)
-            limit = "limit" in str(exc).lower()
+            text = str(exc).lower()
+            limit = neustart or any(w in text for w in ("limit", "zeitüberschreitung", "übergabe"))
             for t in zander_tasks:
                 zander.task_done(t["id"], status="fehler", result=f"Lauf abgebrochen: {type(exc).__name__}: {exc}"[:600],
                                  run_id=run_id, uebergabe=limit)
@@ -363,6 +385,8 @@ async def run_night(company_path: Path, settings: Settings,
             zander.heartbeat("fehler", current_task="")
         raise
 
+    if ping:
+        ping.cancel()
     final_text, num_turns = result["final_text"], result["turns"]
     # Mit dem Abo ist der Betrag nur ein Gegenwert: er zählt nicht gegen monthly_budget_usd
     equivalent = result["cost_usd"]

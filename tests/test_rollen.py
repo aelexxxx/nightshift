@@ -262,6 +262,31 @@ class HandoverTest(RoleRunTest):
         self.assertEqual(z.uebergaben, [True])
         self.assertIn("Lauf abgebrochen", z.of("task_done")[0][2])
 
+    def test_restart_cancels_run_and_hands_over(self):
+        """SIGTERM beim Deploy: der Lauf wird abgebrochen und übergibt seine Aufträge; er hat Herzschlag zugesagt."""
+        z = FakeZander(tasks=[{"id": 6, "directive": "Neubau", "modus": "sofort"}])
+        metas = []
+        z.start_run = lambda **kw: metas.append(kw.get("meta")) or 7
+
+        async def fake_query(prompt, options):
+            await asyncio.sleep(30)
+            yield None
+
+        async def main():
+            settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+            with mock.patch.object(engine, "query", fake_query), \
+                    mock.patch.object(engine.ZanderClient, "from_env", lambda slug=None: z):
+                task = asyncio.create_task(engine.run_night(self.company, settings, verbose=False, modus="auftrag"))
+                await asyncio.sleep(0.3)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        asyncio.run(main())
+        self.assertEqual(metas[0]["lebt"], engine.LEBT_SEKUNDEN)
+        self.assertEqual(z.uebergaben, [True])
+        self.assertIn("neu gestartet", z.of("task_done")[0][2])
+
     def test_continuation_and_kimi_executor(self):
         from nightshift.zander_client import tasks_block
         block = tasks_block([{"id": 5, "directive": "Belege", "arbeitsstand": "## Plan\n- Quellen gelesen", "versuche": 1}])

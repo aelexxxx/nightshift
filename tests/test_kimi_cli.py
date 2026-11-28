@@ -97,6 +97,27 @@ class KimiCliTest(unittest.TestCase):
                                        verbose=False))
         self.assertIn("limit", out["limit"].lower())
 
+    def test_cancel_kills_kimi(self):
+        slow = self.tmp / "kimi-langsam"
+        slow.write_text(f"#!{sys.executable}\nimport time, os\nopen(os.environ['PIDFILE'], 'w').write(str(os.getpid()))\n"
+                        "time.sleep(60)\n")
+        slow.chmod(slow.stat().st_mode | stat.S_IEXEC)
+        pidfile = self.tmp / "pid"
+
+        async def main():
+            with mock.patch.dict(os.environ, {"KIMI_CLI": str(slow), "PIDFILE": str(pidfile)}):
+                task = asyncio.create_task(kimi_cli.run("x", "y", cwd=self.cwd, zander_mcp=None, verbose=False))
+                await asyncio.sleep(1.0)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                await asyncio.sleep(0.3)
+
+        asyncio.run(main())
+        pid = int(pidfile.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
     def test_parse_variants(self):
         ev = kimi_cli.parse_line(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "text", "text": "Hallo"}, {"type": "tool_call", "name": "Read", "arguments": "{\"path\": \"a.md\"}"}]}}))

@@ -182,7 +182,10 @@ async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | 
     except asyncio.TimeoutError:
         proc.kill()
         await proc.wait()
-        raise RuntimeError(f"Kimi Code CLI: Zeitüberschreitung nach {TIMEOUT_S // 60} Minuten") from None
+        raise RuntimeError(f"Kimi Code CLI: Zeitüberschreitung nach {TIMEOUT_S // 60} Minuten (Übergabe)") from None
+    except asyncio.CancelledError:          # Neustart (SIGTERM): Kimi beenden, Engine übergibt die Aufträge
+        proc.kill()
+        raise
     finally:
         if mcp_path is not None:
             mcp_path.unlink(missing_ok=True)

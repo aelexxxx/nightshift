@@ -133,10 +133,13 @@ class ZanderClient:
 
     # ── Agent ──
     def heartbeat(self, status: str = "bereit", *, current_task: str = "", autonomy: str | None = None,
-                  name: str | None = None, project: str | None = None, meta: dict | None = None) -> dict:
+                  name: str | None = None, project: str | None = None, meta: dict | None = None,
+                  run_id: int | None = None) -> dict:
         """Meldet den Zustand (bereit | laeuft | fehler). Antwort aus Zander: paused, autonomy (Soll: draft|full|None),
-        budget_usd_tag, verbraucht_usd_tag, tasks_pending."""
+        budget_usd_tag, verbraucht_usd_tag, tasks_pending. Mit `run_id`: der Lauf lebt noch (Watchdog in Zander)."""
         body: dict = {"status": status, "current_task": current_task[:300]}
+        if run_id:
+            body["run_id"] = run_id
         if autonomy:
             body["autonomy"] = autonomy
         if name:

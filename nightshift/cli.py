@@ -71,8 +71,8 @@ def cmd_daemon(_args) -> int:
         return 1
     try:
         asyncio.run(daemon(settings))
-    except KeyboardInterrupt:
-        print("\ndaemon stopped.")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("\ndaemon stopped (Aufträge übergeben).")
     return 0
 
 
