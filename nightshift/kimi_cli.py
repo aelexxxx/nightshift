@@ -53,6 +53,8 @@ def write_mcp(cwd: Path, zander: dict | None) -> tuple[Path | None, dict]:
     if token:
         entry["bearerTokenEnvVar"] = "ZANDER_MCP_TOKEN"
         env["ZANDER_MCP_TOKEN"] = token
+    if headers.get("X-Zander-Agent"):        # für `werkstatt-abgabe` (Abgabe als Ordner)
+        env["ZANDER_MCP_AGENT"] = headers["X-Zander-Agent"]
     path = cwd / ".kimi-code" / "mcp.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

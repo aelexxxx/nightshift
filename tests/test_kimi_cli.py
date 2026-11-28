@@ -108,3 +108,45 @@ class KimiCliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WerkstattAbgabeTest(unittest.TestCase):
+    def test_packs_folder_without_junk_and_posts(self):
+        import io
+        import tarfile
+        from nightshift import werkstatt_abgabe
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "src").mkdir()
+        (tmp / "src" / "app.js").write_text("console.log(1)")
+        (tmp / "package.json").write_text("{}")
+        (tmp / "node_modules" / "x").mkdir(parents=True)
+        (tmp / "node_modules" / "x" / "i.js").write_text("x")
+        (tmp / ".env").write_text("GEHEIM=1")
+        (tmp / ".git").mkdir()
+        (tmp / ".git" / "HEAD").write_text("ref")
+        sent = {}
+
+        class R:
+            status_code = 201
+
+            def json(self):
+                return {"erzeugnis": 2, "gebaut": "läuft"}
+
+        def post(url, json=None, headers=None, timeout=None):
+            sent.update(url=url, body=json, headers=headers)
+            return R()
+
+        env = {"ZANDER_URL": "https://z.test", "ZANDER_MCP_TOKEN": "geheim", "ZANDER_MCP_AGENT": "nightshift/werkstatt"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(werkstatt_abgabe.requests, "post", post):
+            code = werkstatt_abgabe.main(["--erzeugnis", "2", "--ordner", str(tmp), "--laufzeit", "node",
+                                          "--start", "node src/app.js", "--port", "3000",
+                                          "--geheimnis", "ADMIN_PASSWORT", "--datenbank"])
+        self.assertEqual(code, 0)
+        self.assertEqual(sent["url"], "https://z.test/api/agents/werkstatt/programm")
+        self.assertEqual(sent["headers"]["X-Zander-Agent"], "nightshift/werkstatt")
+        body = sent["body"]
+        self.assertTrue(body["datenbank"])
+        self.assertEqual(body["geheimnisse"], ["ADMIN_PASSWORT"])
+        import base64
+        names = tarfile.open(fileobj=io.BytesIO(base64.b64decode(body["archiv_b64"])), mode="r:gz").getnames()
+        self.assertEqual(sorted(names), ["package.json", "src/app.js"])
