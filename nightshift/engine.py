@@ -201,6 +201,12 @@ Do only the task(s) below, nothing else from your nightly protocol:
 AUFTRAG_MAX_TURNS = 40
 
 
+def _kimi_modell(role: dict) -> str | None:
+    """Nur ein Kimi-Modell an die CLI geben (in der Rolle kann noch ein Claude- oder OpenRouter-Modell stehen)."""
+    m = str(role.get("modell") or "")
+    return m if m.startswith("kimi") else None
+
+
 def _subagent(description: str, prompt: str, model: str | None):
     """Unteragent aus einer Kindrolle; ein Modell nur, wenn das SDK es kennt (Alias oder claude-…)."""
     if model and (model in ("sonnet", "opus", "haiku", "inherit") or model.startswith("claude-")):
@@ -339,8 +345,8 @@ async def run_night(company_path: Path, settings: Settings,
             access = "kimi-abo"
             result = await kimi_cli.run(prompt, options.system_prompt, cwd=company.path,
                                         zander_mcp=zander_mcp_server(company.slug), env=env,
-                                        model=str(role.get("modell") or "") or None, verbose=verbose,
-                                        recorder=recorder)
+                                        model=_kimi_modell(role), verbose=verbose, recorder=recorder,
+                                        weitere=kimi_cli.firmen_server(company.path))
             if result["limit"]:
                 raise RuntimeError(f"{result['limit']} (Limit erreicht, Übergabe)")
         else:
@@ -407,7 +413,15 @@ async def run_night(company_path: Path, settings: Settings,
             f"entry. Final message:\n\n{final_text}\n", encoding="utf-8")
 
     # Self-optimization pass (separate cheap call, no tools) – nur nachts; das Gelernte geht an die Rolle in Zander
-    reflection = {} if on_demand else await selfopt.reflect(settings, company, journal_file, env=reflect_env)
+    # Die Selbstbewertung läuft beim selben Zugang wie der Lauf, nie ungefragt über das Claude-Abo
+    if on_demand:
+        reflection = {}
+    elif use_kimi_cli:
+        reflection = await selfopt.reflect(settings, company, journal_file, kimi=True)
+    elif start_env.get("ANTHROPIC_BASE_URL") and reflect_env is None:
+        reflection = await selfopt.reflect(settings, company, journal_file, env=start_env, model=start_model)
+    else:
+        reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env)
     if zander and role is not None and str(reflection.get("overrides_md") or "").strip():
         zander.gelernt(str(reflection["overrides_md"]))
 

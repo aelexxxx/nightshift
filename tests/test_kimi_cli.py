@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -171,3 +172,62 @@ class WerkstattAbgabeTest(unittest.TestCase):
         import base64
         names = tarfile.open(fileobj=io.BytesIO(base64.b64decode(body["archiv_b64"])), mode="r:gz").getnames()
         self.assertEqual(sorted(names), ["package.json", "src/app.js"])
+
+
+class FirmenWerkzeugeTest(unittest.TestCase):
+    def test_company_tools_offered_over_stdio_without_secrets(self):
+        """Der echte stdio-Weg: Server starten, Werkzeuge auflisten, Kassenbuch ist dabei, kein Code-Werkzeug."""
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        repo = Path(__file__).resolve().parent.parent
+        firma = Path(tempfile.mkdtemp()) / "testfirma"
+        shutil.copytree(repo / "companies" / "_template", firma)
+        env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(repo), "HOME": str(firma.parent)}
+        params = StdioServerParameters(command=sys.executable,
+                                       args=["-m", "nightshift.firmen_mcp", "--ordner", str(firma)], env=env)
+
+        async def main():
+            async with stdio_client(params) as (r, w):
+                async with ClientSession(r, w) as s:
+                    await s.initialize()
+                    return [t.name for t in (await s.list_tools()).tools]
+
+        names = asyncio.run(asyncio.wait_for(main(), 60))
+        self.assertIn("get_budget_status", names)
+        self.assertFalse([n for n in names if n in ("repo_klonen", "branch_pushen")])
+
+    def test_mcp_file_lists_zander_and_company(self):
+        tmp = Path(tempfile.mkdtemp())
+        path, env = kimi_cli.write_mcp(tmp, {"url": "https://z/mcp", "headers": {"Authorization": "Bearer geheim"}},
+                                       kimi_cli.firmen_server(tmp))
+        cfg = json.loads(path.read_text())["mcpServers"]
+        self.assertEqual(sorted(cfg), ["company", "zander"])
+        self.assertNotIn("geheim", path.read_text())
+        self.assertEqual(env["ZANDER_MCP_TOKEN"], "geheim")
+
+
+class AbnahmeRegelnTest(unittest.TestCase):
+    def test_rules_and_runner(self):
+        from nightshift import abnahme
+        gut = {"text": 500, "zahlAttr": 0, "objekt": 0, "canvas": 0}
+        self.assertEqual(abnahme.bewerten(200, [], [], gut, {"breite": 390, "fenster": 390}), [])
+        leer = abnahme.bewerten(200, [], [], {**gut, "text": 0, "zahlAttr": 12}, None)
+        self.assertTrue(any("DOM falsch" in p for p in leer) and any("kein sichtbarer Inhalt" in p for p in leer))
+        self.assertIn("nicht erreichbar", abnahme.bewerten(503, [], [], {}, None)[0])
+        self.assertTrue(abnahme.bewerten(200, [], [], gut, {"breite": 600, "fenster": 390}))
+
+        sent = []
+
+        class Z:
+            def abnahmen(self):
+                return [{"id": 3, "fassung": "f", "url": "https://x.test/"}, {"id": 4, "fassung": "g", "url": "file:///etc"}]
+
+            def abnahme_ergebnis(self, *a):
+                sent.append(a)
+
+        async def fake(url, zugang=None):
+            return {"ok": False, "probleme": ["leer"], "bild": b"jpg"}
+
+        with mock.patch.object(abnahme, "pruefen", fake):
+            self.assertEqual(asyncio.run(abnahme.abarbeiten(Z())), 1)        # nur https
+        self.assertEqual(sent[0][:4], (3, "f", False, ["leer"]))

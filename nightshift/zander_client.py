@@ -103,6 +103,15 @@ class ZanderClient:
         items = (res or {}).get("rollen") or []
         return [r for r in items if isinstance(r, dict) and r.get("firma")]
 
+    # ── Werkstatt: Browser-Abnahme (nur das Hauptkonto) ──
+    def abnahmen(self) -> list[dict]:
+        res = self._get("/api/agents/werkstatt/abnahmen")
+        return [a for a in (res or {}).get("abnahmen") or [] if isinstance(a, dict) and a.get("url")]
+
+    def abnahme_ergebnis(self, erzeugnis: int, fassung: str, ok: bool, probleme: list[str], bild_b64: str) -> None:
+        self._post(f"/api/agents/werkstatt/abnahmen/{int(erzeugnis)}",
+                   {"fassung": fassung, "ok": ok, "probleme": probleme, "bild_b64": bild_b64})
+
     def schritte(self, run_id: int | None, steps: list[dict]) -> None:
         if run_id and steps:
             self._post(f"/api/agents/runs/{int(run_id)}/schritte", {"schritte": steps[:200]})

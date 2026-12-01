@@ -13,6 +13,12 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && npm install -g --no-audit --no-fund @moonshot-ai/kimi-code \
     && pip install --no-cache-dir openpyxl
 
+# Browser ohne Fenster für die Abnahme der Werkstatt (nightshift/abnahme.py, `werkstatt-pruefen`)
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN pip install --no-cache-dir "playwright>=1.48" \
+    && python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Berlin \

@@ -13,7 +13,7 @@ import time
 import traceback
 from datetime import date, datetime, timedelta
 
-from . import reporting, rollen
+from . import abnahme, reporting, rollen
 from .config import COMPANIES_DIR, TEMPLATE_DIR, Settings, list_companies, load_company
 from .engine import run_night
 from .zander_client import ZanderClient
@@ -91,6 +91,8 @@ async def daemon(settings: Settings) -> None:
         print("today's slot already passed, next run tomorrow: " + ", ".join(sorted(s for s, _ in done)))
 
     main = ZanderClient.from_env(None)
+    # Browser-Abnahme der Werkstatt läuft nebenher, auch während eines Laufs
+    pruefer = asyncio.create_task(abnahme.schleife(main)) if main else None  # noqa: F841 – Referenz halten
     roles: list[dict] = []
     roles_at = sofort_at = 0.0
     while True:

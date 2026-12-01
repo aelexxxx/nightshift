@@ -15,6 +15,7 @@ dependencies = [
 [project.scripts]
 nightshift = "nightshift.cli:main"
 werkstatt-abgabe = "nightshift.werkstatt_abgabe:main"
+werkstatt-pruefen = "nightshift.abnahme:main"
 
 [build-system]
 requires = ["setuptools>=68"]

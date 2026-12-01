@@ -42,7 +42,8 @@ def _extract_json(text: str) -> dict:
     return {}
 
 
-async def reflect(settings: Settings, company: Company, journal_file: Path, env: dict | None = None) -> dict:
+async def reflect(settings: Settings, company: Company, journal_file: Path, env: dict | None = None,
+                  model: str | None = None, kimi: bool = False) -> dict:
     """Run the reflection pass. Returns {} on any failure — never blocks the run.
 
     `env`: lief die Nacht über den Kimi-Rückfall, läuft die Reflexion dort auch (Settings.fallback_env)."""
@@ -71,9 +72,10 @@ Mission: {company.mission}
 
 Grade tonight's run and produce the JSON object described in your instructions."""
 
-    model = os.environ.get("NIGHTSHIFT_REFLECT_MODEL", "") or company.model or settings.model
-    if env:
-        model = settings.fallback_model
+    if not model:
+        model = os.environ.get("NIGHTSHIFT_REFLECT_MODEL", "") or company.model or settings.model
+        if env:
+            model = settings.fallback_model
     options = ClaudeAgentOptions(
         system_prompt=system,
         model=model,
@@ -86,9 +88,15 @@ Grade tonight's run and produce the JSON object described in your instructions."
 
     try:
         text = ""
-        async for message in query(prompt=prompt, options=options):
-            if type(message).__name__ == "ResultMessage":
-                text = getattr(message, "result", "") or ""
+        if kimi:        # über die Kimi Code CLI (Abo), ohne Werkzeugserver
+            from . import kimi_cli
+            res = await kimi_cli.run(prompt + "\n\nUse no tools. Answer with the JSON object only.", system,
+                                     cwd=company.path, zander_mcp=None, verbose=False)
+            text = res["final_text"]
+        else:
+            async for message in query(prompt=prompt, options=options):
+                if type(message).__name__ == "ResultMessage":
+                    text = getattr(message, "result", "") or ""
         data = _extract_json(text)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] reflection failed: {e}")
