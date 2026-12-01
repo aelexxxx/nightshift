@@ -3,8 +3,9 @@ FROM node:22-bookworm-slim AS node
 
 FROM python:3.12-slim
 
-# git für die Arbeit an Repos, tzdata für NIGHTSHIFT_RUN_AT in Ortszeit
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl tzdata \
+# git für die Arbeit an Repos, tzdata für NIGHTSHIFT_RUN_AT in Ortszeit; libatomic1 braucht das Node, das Playwright
+# mitbringt, schon bevor `playwright install --with-deps` den Rest nachinstallieren kann (sonst Exit 127)
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl tzdata libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
