@@ -150,7 +150,9 @@ async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | 
     mcp_path, mcp_env = write_mcp(cwd, zander_mcp, weitere)
     full = (f"# Your role and rules\n\n{system_prompt}\n\n# This run\n\n{prompt}\n\n"
             "Zander's tools are available as the MCP server `zander` (e.g. stand_schreiben, datei_ablegen, "
-            "erzeugnis_abgeben, programm_abgeben, frage_stellen)."
+            "erzeugnis_abgeben, programm_abgeben, frage_stellen). frage_stellen always gets a `kategorie` "
+            "(persoenlich, geld, zugang, aussen, richtung: only then it is for the owner); if Zander answers "
+            "`an: \"rolle\"` the question is your own work: decide it yourself and note it with stand_schreiben."
             + (" Your company's tools (ledger, mail, ...) are the MCP server `company`; subagents mentioned in your "
                "rules do not exist here, do that work yourself." if weitere and "company" in weitere else ""))
     args = [kimi, "-p", full, "--output-format", "stream-json"]

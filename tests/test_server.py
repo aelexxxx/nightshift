@@ -89,6 +89,27 @@ class SettingsTest(unittest.TestCase):
             self.assertIsNone(engine.zander_mcp_server())
 
 
+class ZanderMcpFileTest(unittest.TestCase):
+    """N1: Fragen stellt immer das Konto der Firma, auch wenn `mcp.json` den Hauptschlüssel einträgt."""
+
+    def test_zander_entry_from_mcp_json_gets_company_account(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            company = tmp / "zander-mi"
+            company.mkdir()
+            (company / "mcp.json").write_text(
+                '{"mcpServers": {"zander": {"type": "http", "url": "https://z/mcp",'
+                ' "headers": {"Authorization": "Bearer haupt"}}}}', encoding="utf-8")
+            env = {"ZANDER_URL": "https://zander.example/", "ZANDER_TOKEN": "t" * 40, "ZANDER_AGENT": "nightshift"}
+            from nightshift.config import Company
+            with mock.patch.dict(os.environ, env), mock.patch.object(engine, "REPO_ROOT", tmp):
+                server = engine._load_external_mcp_servers(Company(slug="zander-mi", path=company))["zander"]
+            self.assertEqual(server["headers"], {"Authorization": "Bearer haupt", "X-Zander-Agent": "nightshift/zander-mi"})
+            self.assertEqual(server["url"], "https://z/mcp")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 class FallbackRunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -220,6 +241,12 @@ class StructuredReportTest(unittest.TestCase):
             data = zander_client.load_structured(tmp, "2026-11-27")
             self.assertEqual(set(data), {"ergebnisse", "fragen_an_alex"})
             self.assertEqual(zander_client.load_structured(tmp, "2026-11-28"), {})
+            (tmp / "2026-11-30.zander.json").write_text(
+                '{"entscheidungen": {"5": "Quellen zuerst"}, "fragen_an_alex": [{"text": "Geld?", "kategorie": "geld",'
+                ' "grund": "Nur er zahlt."}]}', encoding="utf-8")
+            both = zander_client.load_structured(tmp, "2026-11-30")
+            self.assertEqual(both["entscheidungen"], {"5": "Quellen zuerst"})
+            self.assertEqual(both["fragen_an_alex"][0]["kategorie"], "geld")
             (tmp / "2026-11-29.zander.json").write_text("kein json", encoding="utf-8")
             self.assertEqual(zander_client.load_structured(tmp, "2026-11-29"), {})
         finally:

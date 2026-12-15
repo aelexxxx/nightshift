@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from nightshift.zander_client import ZanderClient, summary_of, tasks_block  # noqa: E402
+from nightshift.zander_client import ZanderClient, summary_of, task_result, tasks_block  # noqa: E402
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -135,6 +135,39 @@ class ZanderClientTest(unittest.TestCase):
         self.assertEqual(summary_of("# Morning Report\n\n- Tests erweitert\n- Fehler behoben\n- Rest"), "Morning Report Tests erweitert Fehler behoben")
         self.assertEqual(summary_of("x", {"summary": "Reflexion"}), "Reflexion")
 
+    def test_report_keeps_category_and_reason(self):
+        """N1: Fragen und Aufgaben mit Kategorie und Grund gehen unverändert an Zander; Text ohne Kategorie bleibt
+        erlaubt; die lokalen Entscheidungen verlassen Nightshift nicht."""
+        c = self.client()
+        fragen = [{"text": "Darf ich 20 € für die Domain ausgeben?", "kategorie": "geld", "grund": "Nur Alex gibt Geld aus."},
+                  "Weiter mit Kelly?"]
+        aufgaben = [{"titel": "API-Schlüssel anlegen", "text": "bei GitHub", "faellig": "2026-12-20",
+                     "kategorie": "zugang", "grund": "Nur Alex hat das Konto."}]
+        c.report(run_id=7, external_id="x", struktur={"fragen_an_alex": fragen, "aufgaben_fuer_alex": aufgaben,
+                                                      "entscheidungen": {"5": "Quellen zuerst"}})
+        body = _Handler.calls[-1]["body"]
+        self.assertEqual(body["fragen_an_alex"], fragen)
+        self.assertEqual(body["aufgaben_fuer_alex"], aufgaben)
+        self.assertNotIn("entscheidungen", body)
+        self.assertEqual(body["agent"], "nightshift/meine-firma")        # immer das Konto der Firma
+
+    def test_claimed_question_carries_art(self):
+        _Handler.responses["/api/agents/tasks/claim"] = (200, {"tasks": [
+            {"id": 4, "art": "frage", "directive": "Deine Frage zur eigenen Arbeit: Welche Quellen?"}]})
+        tasks = self.client().claim_tasks()
+        self.assertEqual(tasks[0]["art"], "frage")
+        block = tasks_block(tasks)
+        self.assertIn("[zander-task 4] (YOUR OWN QUESTION", block)
+        self.assertIn("kategorie", block)
+        self.assertNotIn("YOUR OWN QUESTION", tasks_block([{"id": 5, "art": "auftrag", "directive": "x"}]))
+
+    def test_task_result_prefers_decision_of_own_question(self):
+        struktur = {"entscheidungen": {"4": " Primärquellen zuerst. "}}
+        self.assertEqual(task_result({"id": 4, "art": "frage"}, struktur, "Bericht"), "Primärquellen zuerst.")
+        self.assertEqual(task_result({"id": 4, "art": "frage"}, {}, "Bericht"), "Bericht")
+        self.assertEqual(task_result({"id": 4, "art": "frage"}, {"entscheidungen": "kaputt"}, "Bericht"), "Bericht")
+        self.assertEqual(task_result({"id": 4, "art": "auftrag"}, struktur, "Bericht"), "Bericht")
+        self.assertEqual(task_result({"id": 4}, struktur, "Bericht"), "Bericht")
 
     def test_role_steps_and_on_demand_claim(self):
         c = self.client("zander-mi")

@@ -227,6 +227,14 @@ instructions; Nightshift executes them:
 - **New companies**: a new agent role accepted in Zander appears as a company folder by itself (from
   `companies/_template`, mode `interesse`) at the next sync (every 10 minutes).
 
+- **Questions and tasks for Alex**: every entry in `fragen_an_alex` / `aufgaben_fuer_alex` carries a `kategorie`
+  (`persoenlich`, `geld`, `zugang`, `aussen`, `richtung`) and a one-sentence `grund`; the same `kategorie` goes into
+  the MCP tool `frage_stellen`. Only these reach Alex's inbox. Questions about the company's own work are decided by
+  the company itself (Zander answers `an: "rolle"`): the decision goes into STATE.md. A question left over from an
+  earlier run comes back as a claimed task with `art = "frage"`; the run decides it and closes the task with the
+  decision (`entscheidungen` in the Zander JSON, key = task id). Questions always come from the company's own account
+  (`nightshift/<company>`, header `X-Zander-Agent`), never the main account, which claims no tasks.
+
 - **Files and goals**: files named under `artefakte` in the structured report (inside the company folder, at most
   4 MB, 15 per run) are uploaded to Zander and shown in its *Zentrale*. Without goals in Zander, the company proposes
   its `goals.yaml` once (Alex approves); afterwards the goals come from Zander with live progress, and today's KPIs
