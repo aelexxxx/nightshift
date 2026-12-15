@@ -13,7 +13,7 @@ from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, query
 
 from . import goals as goals_mod
 from . import kimi_cli, reporting, rollen, selfopt
-from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_of, tasks_block
+from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_of, task_result, tasks_block
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
 from .ledger import Ledger
@@ -36,6 +36,14 @@ def _load_external_mcp_servers(company: Company) -> dict:
     zander = zander_mcp_server(company.slug)
     if zander and "zander" not in servers:
         servers["zander"] = zander
+    elif zander and isinstance(servers.get("zander"), dict):
+        # Ein Eintrag aus mcp.json trägt nur den Hauptschlüssel: Fragen müssen vom Konto der Firma kommen, sonst holt
+        # niemand Alex' Antwort ab.
+        entry = servers["zander"]
+        headers = dict(entry.get("headers") or {})
+        if "X-Zander-Agent" not in headers and zander["headers"].get("X-Zander-Agent"):
+            headers["X-Zander-Agent"] = zander["headers"]["X-Zander-Agent"]
+            servers["zander"] = {**entry, "headers": headers}
     return servers
 
 
@@ -454,7 +462,7 @@ async def run_night(company_path: Path, settings: Settings,
                       turns=num_turns, grade=reflection.get("grade"), meta=run_meta, struktur=struktur)
         for t in zander_tasks:
             done = (final_text or "")[:4000] if on_demand else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
-            zander.task_done(t["id"], result=done, run_id=run_id)
+            zander.task_done(t["id"], result=task_result(t, struktur, done), run_id=run_id)
         named = list(struktur.get("artefakte") or [])
         seen = {str(a.get("pfad") or "").lstrip("/") for a in named if isinstance(a, dict)}
         named += [f for f in rollen.changed_workspace(company, started_ts) if f["pfad"] not in seen]

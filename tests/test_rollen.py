@@ -7,6 +7,7 @@ Run:  python -m unittest tests.test_rollen
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -82,6 +83,7 @@ class FakeZander:
 
     def report(self, **kw):
         self.calls.append(("report", kw.get("title"), kw.get("status")))
+        self.struktur = kw.get("struktur")
         return {}
 
     def task_done(self, task_id, **kw):
@@ -162,7 +164,7 @@ class RoleRunTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run(self, zander, modus, *, reflection=None, limit=False, settings=None):
+    def _run(self, zander, modus, *, reflection=None, limit=False, settings=None, zander_json=None):
         seen = []
 
         async def fake_query(prompt, options):
@@ -175,8 +177,8 @@ class RoleRunTest(unittest.TestCase):
                 (self.company / "workspace" / "SPEC.md").write_text("# Spec", encoding="utf-8")
                 (self.company / "journal").mkdir(exist_ok=True)
                 (self.company / "journal" / f"{stem}.zander.json").write_text(
-                    '{"artefakte": [{"pfad": "workspace/SPEC.md", "titel": "Spec"}, {"pfad": "../../etc/passwd"}]}',
-                    encoding="utf-8")
+                    zander_json or '{"artefakte": [{"pfad": "workspace/SPEC.md", "titel": "Spec"}, '
+                    '{"pfad": "../../etc/passwd"}]}', encoding="utf-8")
             seen[-1]["model"] = options.model
             if limit:
                 yield ResultMessage(result="Claude usage limit reached", is_error=True, api_error_status=429)
@@ -223,6 +225,28 @@ class RoleRunTest(unittest.TestCase):
         goals = z.of("ziele")[0][1]                                   # Rolle ohne Ziele: goals.yaml vorschlagen
         self.assertEqual([g["messgroesse"] for g in goals["ziele"]], ["signups", "revenue_usd"])
         self.assertEqual(goals["nordstern"], "First paying customer")
+
+    def test_own_question_is_closed_with_the_decision(self):
+        """N1: Ein Auftrag mit art = "frage" endet mit der Entscheidung, die übrigen mit dem Bericht des Laufs."""
+        z = FakeZander(tasks=[
+            {"id": 5, "art": "frage", "directive": "Deine Frage zur eigenen Arbeit: Welche Quellen zuerst?",
+             "modus": "sofort"},
+            {"id": 6, "art": "auftrag", "directive": "Belege finden", "modus": "sofort"},
+            {"id": 7, "art": "frage", "directive": "Deine Frage zur eigenen Arbeit: Wie benennen?",
+             "modus": "sofort"}])
+        _, seen = self._run(z, "auftrag", zander_json=json.dumps({
+            "entscheidungen": {"5": "Erst Primärquellen, dann Übersichten.", "6": "gehört nicht dazu"},
+            "fragen_an_alex": [{"text": "Darf ich das Abo kündigen?", "kategorie": "geld", "grund": "Vertrag"}]}))
+        self.assertIn("YOUR OWN QUESTION", seen[0]["prompt"])
+        self.assertIn('key \"5\"', seen[0]["prompt"])
+        done = {c[1]: c[2] for c in z.of("task_done")}
+        self.assertEqual(done[5], "Erst Primärquellen, dann Übersichten.")
+        self.assertEqual(done[6], "Ergebnis: drei Belege gefunden")          # kein Spruch für Aufträge
+        self.assertEqual(done[7], "Ergebnis: drei Belege gefunden")          # ohne Entscheidung: Bericht des Laufs
+        # Frage mit Kategorie und Grund geht unverändert an Zander; die lokale Entscheidung bleibt hier
+        self.assertEqual(z.struktur["fragen_an_alex"],
+                         [{"text": "Darf ich das Abo kündigen?", "kategorie": "geld", "grund": "Vertrag"}])
+        self.assertIn("entscheidungen", z.struktur)
 
     def test_goals_from_zander_reach_the_prompt(self):
         role = {**ROLE, "ziele": [{"titel": "Fünf Vorschläge", "messgroesse": "vorschlaege", "zielwert": "5",
