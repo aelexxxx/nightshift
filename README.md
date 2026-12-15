@@ -139,6 +139,10 @@ just X, it's Y" constructions, rule-of-three addiction, summary endings,
 uniform rhythm …) that every public word must be stripped of. Add your own
 skill: create a folder + SKILL.md, done — every company benefits immediately.
 
+When Zander assigns skills to a role, a run uses those instead: their current text is written to
+`<company>/.skills/<name>/SKILL.md`, stale entries are removed, and the prompt index points there. With no assigned role
+skills, the `company.yaml` selection above remains in effect.
+
 ## The self-optimization loop
 
 After every run a cheap reflection pass reads the journal and KPI history,

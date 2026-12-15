@@ -17,7 +17,7 @@ from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_o
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
 from .ledger import Ledger
-from .skills import index_block, load_skills
+from .skills import index_block, load_role_skills
 from .tools import build_company_mcp_server, code_enabled
 from .tools.code_tools import CODE_NOTE
 
@@ -165,19 +165,17 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: d
 {json.dumps(ledger.status(), indent=2)}
 """
 
+    skills = index_block(load_role_skills(company, role))
+    goals = goals_mod.goals_block(company)
     overrides = ""
     if role and str(role.get("anweisung") or "").strip():
         # Die Rolle aus Zander trägt Auftrag, Arbeitsweise und Gelerntes; lokale Overrides nur ohne Zander
-        return base + profile + goals_mod.goals_block(company) + index_block(load_skills(company.skills)) \
-            + rollen.role_block(role)
+        return base + profile + goals + skills + rollen.role_block(role)
     if company.overrides_file.exists():
         text = company.overrides_file.read_text(encoding="utf-8").strip()
         if text:
             overrides = ("\n## Learned overrides (self-optimized — follow these, "
                          "they encode past lessons)\n\n" + text + "\n")
-
-    skills = index_block(load_skills(company.skills))
-    goals = goals_mod.goals_block(company)
 
     return base + profile + goals + skills + overrides
 

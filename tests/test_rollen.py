@@ -317,6 +317,46 @@ class RoleRunTest(unittest.TestCase):
         # das Journal blockiert den Nachtlauf nicht
         self.assertFalse((self.company / "journal" / f"{date.today().isoformat()}.md").exists())
 
+    def test_zander_skills_replace_local_library(self):
+        from nightshift import skills as skills_mod
+
+        name = "tdd-" + "x" * 45
+        text = "# Testgetrieben\n\nErst den Test, dann den Code.\n"
+        root = self.company / ".skills"
+        stale = root / "alt"
+        stale.mkdir(parents=True)
+        (stale / "SKILL.md").write_text("alt", encoding="utf-8")
+        role = {**ROLE, "skills": [
+            {"name": name, "beschreibung": "Tests zuerst.", "text": text},
+            {"name": "../böse", "beschreibung": "ungültig", "text": "weg"},
+            {"name": "x" * 65, "beschreibung": "zu lang", "text": "weg"},
+        ]}
+        z = FakeZander(tasks=[{"id": 10, "directive": "Code verbessern", "modus": "sofort"}], role=role)
+        _, seen = self._run(z, "auftrag")
+
+        skill_file = root / name / "SKILL.md"
+        self.assertEqual(skill_file.read_text(encoding="utf-8"), text)
+        self.assertFalse(stale.exists())
+        self.assertEqual([p.name for p in root.iterdir()], [name])
+        self.assertIn(f"- **{name}** — Tests zuerst.", seen[0]["system"])
+        self.assertIn(f"→ Read: {skill_file}", seen[0]["system"])
+        self.assertNotIn(str(skills_mod.SKILLS_DIR / "copywriting" / "SKILL.md"), seen[0]["system"])
+
+    def test_local_skills_without_zander_or_role_skills(self):
+        from nightshift import skills as skills_mod
+
+        root = self.tmp / "lokale-skills"
+        skill_file = root / "lokal" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True)
+        skill_file.write_text("---\nname: lokal\ndescription: Lokale Anleitung.\n---\n# Lokal\n", encoding="utf-8")
+        empty_role = FakeZander(tasks=[{"id": 11, "directive": "x", "modus": "sofort"}],
+                                role={**ROLE, "skills": []})
+        for z, modus in ((None, "nacht"), (empty_role, "auftrag")):
+            with self.subTest(zander=z is not None), mock.patch.object(skills_mod, "SKILLS_DIR", root):
+                _, seen = self._run(z, modus)
+            self.assertIn("- **lokal** — Lokale Anleitung.", seen[0]["system"])
+            self.assertIn(f"→ Read: {skill_file}", seen[0]["system"])
+
     def test_night_run_sends_learned_to_role(self):
         z = FakeZander()
         meta, seen = self._run(z, "nacht", reflection={"grade": 7, "overrides_md": "- Kürzer berichten"})

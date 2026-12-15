@@ -1,4 +1,4 @@
-"""Skills: reusable craft knowledge in skills/<name>/SKILL.md.
+"""Skills: reusable craft knowledge in skills/<name>/SKILL.md or a role's .skills/.
 
 Skills are linkable per company (company.yaml `skills: all` or a list).
 Only a compact index goes into the system prompt; agents Read the full
@@ -8,12 +8,15 @@ every project shares the same evolving craft library.
 
 from __future__ import annotations
 
+import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from .config import REPO_ROOT
 
 SKILLS_DIR = REPO_ROOT / "skills"
+SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 
 @dataclass
@@ -52,6 +55,28 @@ def load_skills(selection: str | list[str] = "all") -> list[Skill]:
             description=meta.get("description", ""),
             path=f,
         ))
+    return skills
+
+
+def load_role_skills(company, role: dict | None) -> list[Skill]:
+    """Materialize assigned Zander skills for one run, or use the company's local selection."""
+    items = (role or {}).get("skills") or []
+    if not items:
+        return load_skills(company.skills)
+    root = company.path / ".skills"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(parents=True, exist_ok=True)
+    skills = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not SKILL_NAME.fullmatch(name):
+            continue
+        path = root / name / "SKILL.md"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(str(item.get("text") or ""), encoding="utf-8")
+        skills.append(Skill(name=name, description=str(item.get("beschreibung") or ""), path=path))
     return skills
 
 
