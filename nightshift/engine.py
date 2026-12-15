@@ -111,13 +111,17 @@ async def run_agent(prompt: str, options, verbose: bool = True, on_message=None)
 LEBT_SEKUNDEN = 60
 
 
-async def _lebt(zander, run_id: int, title: str) -> None:
-    """Herzschlag des Laufs: Zander weiß, dass er noch arbeitet. Bleibt er aus (Neustart, Absturz), öffnet Zanders
-    Watchdog die Aufträge wieder."""
+async def _lebt(zander, run_id: int, title: str, lauf: asyncio.Task, pausiert: asyncio.Event) -> None:
+    """Herzschlag des Laufs: Zander weiß, dass er noch arbeitet. Bei Pause wird nur der Agentenlauf abgebrochen;
+    die Engine übergibt seine Aufträge. Bleibt der Herzschlag aus, öffnet stattdessen Zanders Watchdog die Aufträge."""
     while True:
         await asyncio.sleep(LEBT_SEKUNDEN)
         try:
-            await asyncio.to_thread(zander.heartbeat, "laeuft", current_task=title, run_id=run_id)
+            beat = await asyncio.to_thread(zander.heartbeat, "laeuft", current_task=title, run_id=run_id)
+            if beat.get("paused"):
+                pausiert.set()
+                lauf.cancel()
+                return
         except Exception as exc:  # noqa: BLE001 – der Herzschlag darf den Lauf nie stören
             print(f"[warn] Herzschlag: {exc}")
 
@@ -336,11 +340,12 @@ async def run_night(company_path: Path, settings: Settings,
                                         "rolle": bool(role), "lebt": LEBT_SEKUNDEN})
         zander.heartbeat("laeuft", current_task=title, autonomy=company.autonomy, run_id=run_id)
     recorder = rollen.StepRecorder(zander, run_id)
-    ping = asyncio.create_task(_lebt(zander, run_id, title)) if zander and run_id else None
-
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
-    try:
+    pausiert = asyncio.Event()
+
+    async def execute() -> dict:
+        nonlocal access, reflect_env, transcript
         if use_kimi_cli:   # Kimi Code CLI mit dem Abo; Zander über MCP, keine In-Process-Werkzeuge der Firma
             access = "kimi-abo"
             result = await kimi_cli.run(prompt, options.system_prompt, cwd=company.path,
@@ -365,30 +370,45 @@ async def run_night(company_path: Path, settings: Settings,
             access, reflect_env = "kimi", settings.fallback_env()
         elif result["limit"]:
             raise RuntimeError(f"{result['limit']}; kein Rückfall eingerichtet (KIMI_API_TOKEN fehlt)")
+        return result
+
+    lauf = asyncio.create_task(execute())
+    ping = asyncio.create_task(_lebt(zander, run_id, title, lauf, pausiert)) if zander and run_id else None
+    try:
+        result = await lauf
     except (Exception, asyncio.CancelledError) as exc:
         if ping:
             ping.cancel()
-        neustart = isinstance(exc, asyncio.CancelledError)   # SIGTERM beim Deploy: sauber übergeben
-        if neustart:
+        abbruch = isinstance(exc, asyncio.CancelledError)
+        pause = abbruch and pausiert.is_set()
+        neustart = abbruch and not pause   # SIGTERM beim Deploy: sauber übergeben
+        uebergabe = pause or neustart
+        if pause:
+            exc = RuntimeError("In Zander angehalten (Übergabe)")
+        elif neustart:
             exc = RuntimeError("Nightshift wird neu gestartet (Übergabe)")
-        recorder.result(f"Abgebrochen: {type(exc).__name__}: {exc}", error=True)
-        if zander:  # Zander erfährt vom Abbruch; die Aufträge gehen als fehlgeschlagen zurück
-            zander.report(run_id=run_id, external_id=external_id, status="fehler",
-                          title=title,
-                          summary=f"Abgebrochen: {type(exc).__name__}: {exc}"[:600],
+        recorder.result(f"{'Übergeben' if uebergabe else 'Abgebrochen'}: {type(exc).__name__}: {exc}",
+                        error=not uebergabe)
+        if zander:  # Zander erfährt vom Abbruch; Übergaben sind keine Fehlerläufe
+            zander.report(run_id=run_id, external_id=external_id,
+                          status="uebersprungen" if uebergabe else "fehler", title=title,
+                          summary=f"{'Übergeben' if uebergabe else 'Abgebrochen'}: {type(exc).__name__}: {exc}"[:600],
                           report="\n\n".join(transcript)[-20000:], meta={"company": company.slug},
-                          struktur={"betrieb": {"fehler": f"{type(exc).__name__}: {exc}"[:300],
-                                                "zugang": access}})
-            # Am Limit: Übergabe statt Fehler (Zander öffnet den Auftrag mit Arbeitsstand für den nächsten Lauf)
+                          struktur={"betrieb": {"zugang": access, **({} if uebergabe else {
+                              "fehler": f"{type(exc).__name__}: {exc}"[:300]})}})
+            # Am Limit, bei Pause und Neustart: Übergabe statt Fehler, mit Arbeitsstand für den nächsten Lauf
             text = str(exc).lower()
-            limit = neustart or any(w in text for w in ("limit", "zeitüberschreitung", "übergabe"))
+            limit = uebergabe or any(w in text for w in ("limit", "zeitüberschreitung", "übergabe"))
             for t in zander_tasks:
-                zander.task_done(t["id"], status="fehler", result=f"Lauf abgebrochen: {type(exc).__name__}: {exc}"[:600],
+                zander.task_done(t["id"], status="abgebrochen" if uebergabe else "fehler",
+                                 result=f"Lauf abgebrochen: {type(exc).__name__}: {exc}"[:600],
                                  run_id=run_id, uebergabe=limit)
             uploads = rollen.collect_artifacts(company, rollen.changed_workspace(company, started_ts))
             if uploads:
                 zander.artefakte(run_id, uploads)
-            zander.heartbeat("fehler", current_task="")
+            zander.heartbeat("bereit" if uebergabe else "fehler", current_task="")
+        if pause:
+            return {"skipped": f"{company.slug} is paused in Zander; run handed over."}
         raise
 
     if ping:

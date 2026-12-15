@@ -195,8 +195,9 @@ Zander is unreachable a run continues normally (warnings only).
 Each company appears in Zander as `nightshift/<company-slug>`. Per run:
 
 - **Before**: a heartbeat fetches the controls set in Zander. *Paused* → the run
-  is skipped. *Daily budget used up* → skipped. *Autonomy* `draft`/`full` set in
-  Zander → overrides `company.yaml` for this run.
+  is skipped; an already running agent stops at the next heartbeat and hands its
+  claimed tasks back with their work state. *Daily budget used up* → skipped.
+  *Autonomy* `draft`/`full` set in Zander → overrides `company.yaml` for this run.
 - **Directives**: open tasks given in Zander are claimed and added to tonight's
   prompt as `[zander-task <id>]`; the Morning Report should answer each by id.
 - **After**: the Morning Report, cost, turns and self-grade are sent as the run

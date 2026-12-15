@@ -9,7 +9,8 @@ Umgebung (.env):
     ZANDER_AGENT   Kennung des Agenten in Zander (Vorgabe: nightshift). Jede Firma meldet sich als
                    <ZANDER_AGENT>/<firma>, damit Zander Läufe und Aufträge je Firma zeigt.
 
-Was Zander steuert: Pausieren (der Lauf entfällt), Tagesbudget (verbraucht -> Lauf entfällt), Autonomie
+Was Zander steuert: Pausieren (kein neuer Lauf; ein laufender Lauf wird am nächsten Herzschlag sauber übergeben),
+Tagesbudget (verbraucht -> Lauf entfällt), Autonomie
 (draft/full überschreibt company.yaml für diesen Lauf), Aufträge, die Alex im Dashboard oder per Telegram gibt (sie
 werden zur Direktive des Laufs; „sofort“ startet einen Lauf auf Abruf), und über das Organigramm die Rolle selbst:
 Anweisung, Unteragenten, Nachtzeit, Modell. Nightshift ist der Arbeitsmodus dieser Rolle.
@@ -194,8 +195,8 @@ class ZanderClient:
 
     def task_done(self, task_id: int, *, status: str = "erledigt", result: str = "", run_id: int | None = None,
                   uebergabe: bool = False) -> None:
-        """`uebergabe=True`: der Lauf brach ab (Limit); Zander öffnet den Auftrag mit Arbeitsstand wieder zur
-        Fortsetzung durch den nächsten Lauf."""
+        """`uebergabe=True`: der Lauf brach ab (Limit, Pause oder Neustart); Zander öffnet den Auftrag mit Arbeitsstand
+        wieder zur Fortsetzung durch den nächsten Lauf."""
         body = {"status": status, "result": result[:8000], "run_id": run_id}
         if uebergabe:
             body["uebergabe"] = True
