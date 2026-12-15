@@ -32,12 +32,27 @@ class TextBlock:
 class ToolUseBlock:
     name: str
     input: dict = field(default_factory=dict)
+    id: str = ""
+
+
+@dataclass
+class ToolResultBlock:
+    tool_use_id: str
+    content: object = None
+    is_error: bool | None = None
 
 
 @dataclass
 class AssistantMessage:
     content: list = field(default_factory=list)
     error: str | None = None
+    parent_tool_use_id: str | None = None
+
+
+@dataclass
+class UserMessage:
+    content: object = ""
+    parent_tool_use_id: str | None = None
 
 
 @dataclass
@@ -131,6 +146,49 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(steps[1]["titel"], "Read STATE.md")
         self.assertEqual(steps[2]["rolle"], "forschung")
         self.assertNotIn("sk-abcdefghijkl1234", steps[2]["detail"])
+
+    def test_step_recorder_parents_output_duration(self):
+        z = FakeZander()
+        uhr = iter([10.0, 10.5, 11.0, 11.25, 14.0])
+        rec = rollen.StepRecorder(z, 7, clock=lambda: next(uhr))
+        rec(AssistantMessage([ToolUseBlock("Task", {"subagent_type": "forschung", "description": "Quellen",
+                                                    "prompt": "Finde Belege"}, id="tu_sub")]))          # 10.0
+        rec(AssistantMessage([TextBlock("Ich suche")], parent_tool_use_id="tu_sub"))
+        rec(AssistantMessage([ToolUseBlock("Read", {"file_path": "a.md"}, id="tu_a"),                   # 10.5
+                              ToolUseBlock("Bash", {"command": "ls"}, id="tu_b")],                        # 11.0
+                             parent_tool_use_id="tu_sub"))
+        rec(UserMessage([ToolResultBlock("tu_a", "x" * 5000 + " token=sk-abcdefghijkl1234")],            # 11.25
+                        parent_tool_use_id="tu_sub"))
+        rec(UserMessage([ToolResultBlock("tu_unbekannt", "egal"), {"kaputt": True}]))
+        rec(UserMessage("nur Text"))
+        rec(UserMessage([ToolResultBlock("tu_sub", [{"type": "text", "text": "Drei Belege"},              # 14.0
+                                                    {"type": "image"}], is_error=False)]))
+        rec.result("Fertig")
+        steps = [s for c in z.of("schritte") for s in c[2]]
+        sub, denken, read, bash, read_aus, sub_aus, ergebnis = steps
+        self.assertEqual((sub["art"], sub["tool_use_id"]), ("unteragent", "tu_sub"))
+        self.assertNotIn("parent_tool_use_id", sub)
+        self.assertEqual(denken["parent_tool_use_id"], "tu_sub")
+        self.assertEqual((read["tool_use_id"], read["parent_tool_use_id"]), ("tu_a", "tu_sub"))
+        self.assertEqual(bash["tool_use_id"], "tu_b")
+        # Nachtrag: gekürzt, Geheimnis ersetzt, Dauer, Fehler
+        self.assertEqual(read_aus["tool_use_id"], "tu_a")
+        self.assertEqual(read_aus["dauer_ms"], 750)
+        self.assertIs(read_aus["fehler"], False)
+        self.assertLessEqual(len(read_aus["ausgabe"]), rollen.MAX_AUSGABE)
+        self.assertTrue(read_aus["ausgabe"].endswith("…"))
+        self.assertNotIn("art", read_aus)
+        self.assertEqual(sub_aus, {"tool_use_id": "tu_sub", "ausgabe": "Drei Belege\n[image]", "dauer_ms": 4000,
+                                   "fehler": False})
+        self.assertEqual(ergebnis["art"], "ergebnis")
+        self.assertEqual(rec.offen, {"tu_b": 11.0})       # Ergebnis fehlt: kein Nachtrag, kein Fehler
+        rec2 = rollen.StepRecorder(z, 7, clock=lambda: 0.0)
+        rec2.werkzeug("Bash", {"command": "x"}, tool_use_id="t1")
+        rec2.ausgabe("t1", "Fehler: token=sk-abcdefghijkl1234", fehler=True)
+        rec2.flush()
+        nachtrag = z.of("schritte")[-1][2][-1]
+        self.assertTrue(nachtrag["fehler"])
+        self.assertNotIn("sk-abcdefghijkl1234", nachtrag["ausgabe"])
 
     def test_companies_from_zander_and_night_time(self):
         tmp = Path(tempfile.mkdtemp())
