@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from nightshift import kimi_cli  # noqa: E402
+from nightshift import kimi_cli, rollen  # noqa: E402
 
 FAKE = """#!{python}
 import json, os, sys
@@ -38,18 +38,24 @@ print(json.dumps({{"role": "assistant", "content": "Ich baue die Seite.", "tool_
 print(json.dumps({{"role": "assistant", "content": None, "tool_calls": [{{"id": "c2", "type": "function",
                   "function": {{"name": "zander_erzeugnis_abgeben", "arguments": "{{\\"art\\": \\"seite\\"}}"}}}}]}}))
 print("kein json")
-print(json.dumps({{"role": "tool", "content": "geheime Ausgabe"}}))
+print(json.dumps({{"role": "tool", "tool_call_id": "c1", "content": "geheime Ausgabe token=sk-abcdefghijkl1234"}}))
+print(json.dumps({{"role": "tool", "tool_call_id": "c9", "content": "zu unbekanntem Aufruf"}}))
+print(json.dumps({{"role": "tool", "content": "ohne Aufruf-ID"}}))
 print(json.dumps({{"role": "assistant", "content": "Fertig: Seite abgegeben."}}))
 print(json.dumps({{"type": "session.resume_hint", "session_id": "s1", "content": "To resume this session: kimi -r s1"}}))
 """
 
 
-class Recorder:
+class Recorder(rollen.StepRecorder):
+    """Der echte StepRecorder; was er an Zander schicken würde, landet in `steps`."""
+
     def __init__(self):
+        super().__init__(None, 1)
         self.steps = []
 
-    def _add(self, step):
-        self.steps.append(step)
+    def flush(self):
+        self.steps += self.pending
+        self.pending = []
 
 
 class KimiCliTest(unittest.TestCase):
@@ -83,11 +89,21 @@ class KimiCliTest(unittest.TestCase):
                   "headers": {"Authorization": "Bearer geheim", "X-Zander-Agent": "nightshift/werkstatt"}}
         out = asyncio.run(kimi_cli.run("Baue die Seite", "Du bist die Werkstatt.", cwd=self.cwd, zander_mcp=zander,
                                        verbose=False, recorder=rec))
+        rec.flush()
         self.assertEqual(out["final_text"], "Fertig: Seite abgegeben.")
         self.assertEqual(out["turns"], 2)
         self.assertFalse(out["limit"])
-        self.assertEqual([s["art"] for s in rec.steps], ["denken", "werkzeug", "werkzeug", "denken"])
+        self.assertEqual([s.get("art", "nachtrag") for s in rec.steps],
+                         ["denken", "werkzeug", "werkzeug", "nachtrag", "denken"])
         self.assertIn("python build.py", rec.steps[1]["titel"])
+        self.assertEqual((rec.steps[1]["tool_use_id"], rec.steps[2]["tool_use_id"]), ("c1", "c2"))
+        nachtrag = rec.steps[3]
+        self.assertEqual(nachtrag["tool_use_id"], "c1")
+        self.assertIn("geheime Ausgabe", nachtrag["ausgabe"])
+        self.assertNotIn("sk-abcdefghijkl1234", nachtrag["ausgabe"])
+        self.assertGreaterEqual(nachtrag["dauer_ms"], 0)
+        self.assertIs(nachtrag["fehler"], False)
+        self.assertEqual(rec.offen.keys(), {"c2"})
         self.assertNotIn("geheime Ausgabe", json.dumps(out))
         self.assertFalse((self.cwd / ".kimi-code" / "mcp.json").exists())
 
@@ -123,7 +139,11 @@ class KimiCliTest(unittest.TestCase):
         ev = kimi_cli.parse_line(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "text", "text": "Hallo"}, {"type": "tool_call", "name": "Read", "arguments": "{\"path\": \"a.md\"}"}]}}))
         self.assertEqual(ev["texte"], ["Hallo"])
-        self.assertEqual(ev["werkzeuge"], [("Read", {"path": "a.md"})])
+        self.assertEqual(ev["werkzeuge"], [("Read", {"path": "a.md"}, "")])
+        ev = kimi_cli.parse_line(json.dumps({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok", "is_error": True}]}}))
+        self.assertEqual(ev["ergebnisse"], [("t1", "ok", True)])
+        self.assertEqual(kimi_cli.parse_line("{kaputt")["ergebnisse"], [])
         self.assertEqual(kimi_cli.parse_line("{kaputt")["texte"], [])
         self.assertIn("quota", kimi_cli.parse_line(json.dumps({"error": {"message": "quota exceeded"}}))["fehler"])
 
