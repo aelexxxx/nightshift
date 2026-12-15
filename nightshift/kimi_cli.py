@@ -74,10 +74,11 @@ def _schreiben(cwd: Path, servers: dict) -> Path:
     return path
 
 
-def _texts(obj, depth: int = 0) -> tuple[list[str], list[tuple[str, dict]]]:
-    """Text und Werkzeugaufrufe aus einem Ereignis von stream-json (Format tolerant gelesen)."""
+def _texts(obj, depth: int = 0) -> tuple[list[str], list[tuple[str, dict, str]]]:
+    """Text und Werkzeugaufrufe (Name, Argumente, Aufruf-ID oder '') aus einem Ereignis von stream-json (Format
+    tolerant gelesen)."""
     texts: list[str] = []
-    tools: list[tuple[str, dict]] = []
+    tools: list[tuple[str, dict, str]] = []
     if depth > 5:
         return texts, tools
     if isinstance(obj, dict):
@@ -90,7 +91,7 @@ def _texts(obj, depth: int = 0) -> tuple[list[str], list[tuple[str, dict]]]:
                     args = json.loads(args)
                 except ValueError:
                     args = {"text": args}
-            tools.append((str(fn["name"]), args if isinstance(args, dict) else {}))
+            tools.append((str(fn["name"]), args if isinstance(args, dict) else {}, str(obj.get("id") or "")))
             return texts, tools
         if kind in ("tool_use", "tool_call", "function_call") or ("name" in obj and ("input" in obj or "arguments" in obj)):
             args = obj.get("input") or obj.get("arguments") or {}
@@ -100,7 +101,7 @@ def _texts(obj, depth: int = 0) -> tuple[list[str], list[tuple[str, dict]]]:
                 except ValueError:
                     args = {"text": args}
             tools.append((str(obj.get("name") or obj.get("function", {}).get("name") or "werkzeug"),
-                          args if isinstance(args, dict) else {}))
+                          args if isinstance(args, dict) else {}, str(obj.get("id") or "")))
             return texts, tools
         if kind in ("tool_result", "tool"):
             return texts, tools
@@ -121,21 +122,41 @@ def _texts(obj, depth: int = 0) -> tuple[list[str], list[tuple[str, dict]]]:
     return texts, tools
 
 
+def _results(obj, role: str) -> list[tuple[str, object, bool]]:
+    """Werkzeug-Ergebnisse (Aufruf-ID, Inhalt, Fehler): OpenAI-Form `{role: tool, tool_call_id, content}` oder
+    Blöcke `{type: tool_result, tool_use_id, content, is_error}`. Ohne ID nichts."""
+    msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+    if role == "tool":
+        call_id = obj.get("tool_call_id") or msg.get("tool_call_id") or obj.get("tool_use_id")
+        content = obj.get("content") if "content" in obj else msg.get("content")
+        error = obj.get("is_error") or msg.get("is_error")
+        return [(str(call_id), content, bool(error))] if call_id else []
+    out = []
+    for blocks in (obj.get("content"), msg.get("content")):
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
+                out.append((str(b["tool_use_id"]), b.get("content"), bool(b.get("is_error"))))
+    return out
+
+
 def parse_line(line: str) -> dict:
-    """Eine Zeile stream-json -> {rolle, texte, werkzeuge, fertig, fehler}."""
+    """Eine Zeile stream-json -> {rolle, texte, werkzeuge: [(name, args, id)], ergebnisse: [(id, inhalt, fehler)],
+    fertig, fehler}."""
+    leer = {"rolle": "", "texte": [], "werkzeuge": [], "ergebnisse": [], "fertig": False, "fehler": ""}
     try:
         obj = json.loads(line)
     except ValueError:
-        return {"rolle": "", "texte": [], "werkzeuge": [], "fertig": False, "fehler": ""}
+        return leer
     if not isinstance(obj, dict):
-        return {"rolle": "", "texte": [], "werkzeuge": [], "fertig": False, "fehler": ""}
+        return leer
     if str(obj.get("type") or "").startswith("session."):   # z. B. session.resume_hint: kein Ergebnis
-        return {"rolle": "", "texte": [], "werkzeuge": [], "fertig": True, "fehler": ""}
+        return {**leer, "fertig": True}
     msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
     role = str(obj.get("role") or msg.get("role") or "")
     texts, tools = ([], []) if role in ("user", "tool", "system") else _texts(obj)
     error = obj.get("error")
     return {"rolle": role, "texte": [t for t in texts if t.strip()], "werkzeuge": tools,
+            "ergebnisse": _results(obj, role),
             "fertig": str(obj.get("type") or "") in ("result", "done", "final"),
             "fehler": (error.get("message") if isinstance(error, dict) else str(error)) if error else ""}
 
@@ -177,17 +198,17 @@ async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | 
                 if verbose:
                     print(text)
                 if recorder is not None:
-                    recorder._add({"art": "denken", "titel": text.strip().split("\n", 1)[0][:200],
-                                   "detail": text[:4000]})
-            for name, targs in event["werkzeuge"]:
+                    recorder.denken(text)
+            for name, targs, call_id in event["werkzeuge"]:
                 out["turns"] += 1
                 out["transcript"].append(f"[tool: {name}]")
                 if verbose:
                     print(f"  → {name}")
                 if recorder is not None:
-                    target = targs.get("file_path") or targs.get("path") or targs.get("command") or targs.get("url") or ""
-                    recorder._add({"art": "werkzeug", "titel": f"{name} {target}".strip()[:200],
-                                   "detail": str(targs)[:600]})
+                    recorder.werkzeug(name, targs, tool_use_id=call_id)
+            for call_id, inhalt, fehler in event["ergebnisse"]:
+                if recorder is not None:          # Ausgabe nur an Zander (gekürzt, ohne Geheimnisse), nie ins Protokoll
+                    recorder.ausgabe(call_id, inhalt, fehler=fehler)
             if event["fehler"] and any(w in event["fehler"].lower() for w in LIMIT_WORDS):
                 out["limit"] = f"Kimi: {event['fehler'][:200]}"
 

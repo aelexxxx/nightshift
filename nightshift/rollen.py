@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import re
 import shutil
+import time
 from pathlib import Path
 
 MAX_DETAIL = 1500
+MAX_AUSGABE = 4000     # wie in Zander (agents_ext.MAX_AUSGABE)
 BATCH = 5            # Schritte gehen fast live an Zander
 _SECRET = re.compile(r"(?i)(sk-[a-z0-9_-]{8,}|ghp_[a-z0-9]{8,}|bearer\s+[a-z0-9._-]{12,}|token[=:]\s*\S{8,})")
 
@@ -59,34 +61,72 @@ def _clean(text: str, limit: int = MAX_DETAIL) -> str:
 
 
 class StepRecorder:
-    """Sammelt Schritte aus den Nachrichten des Agent SDK und schickt sie gebündelt an Zander."""
+    """Sammelt Schritte aus den Nachrichten des Agent SDK und schickt sie gebündelt an Zander.
 
-    def __init__(self, zander, run_id: int | None) -> None:
+    Jeder Werkzeug- und Unteragenten-Schritt trägt seine `tool_use_id`, Schritte innerhalb eines Unteragenten dazu
+    `parent_tool_use_id` (Zander macht daraus `eltern_nr`). Kommt das Ergebnis (`ToolResultBlock` in einer
+    `UserMessage`), folgt ein Nachtrag mit derselben `tool_use_id`: `ausgabe` (gekürzt, ohne Geheimnisse), `dauer_ms`,
+    `fehler`. Unbekanntes wird übergangen, nie ein Fehler."""
+
+    def __init__(self, zander, run_id: int | None, *, clock=time.monotonic) -> None:
         self.zander = zander
         self.run_id = run_id
         self.pending: list[dict] = []
         self.count = 0
+        self.clock = clock
+        self.offen: dict[str, float] = {}     # tool_use_id -> Startzeit, bis das Ergebnis kommt
 
     def __call__(self, message) -> None:
         kind = type(message).__name__
-        if kind != "AssistantMessage":
+        parent = str(getattr(message, "parent_tool_use_id", None) or "")
+        content = getattr(message, "content", None)
+        if kind not in ("AssistantMessage", "UserMessage") or not isinstance(content, list):
             return
-        for block in getattr(message, "content", []) or []:
+        for block in content:
+            if kind == "UserMessage":
+                tool_use_id = getattr(block, "tool_use_id", None)
+                if tool_use_id:
+                    self.ausgabe(str(tool_use_id), getattr(block, "content", None),
+                                 fehler=bool(getattr(block, "is_error", False)))
+                continue
             text = getattr(block, "text", None)
             name = getattr(block, "name", None)
             if text:
-                self._add({"art": "denken", "titel": _clean(text.strip().split("\n", 1)[0], 200),
-                           "detail": _clean(text)})
+                self.denken(text, parent=parent)
             elif name:
-                args = getattr(block, "input", None) or {}
-                if name in ("Task", "Agent"):
-                    sub = str(args.get("subagent_type") or args.get("agent") or "")
-                    self._add({"art": "unteragent", "rolle": sub, "titel": _clean(args.get("description") or sub, 200),
-                               "detail": _clean(args.get("prompt") or "")})
-                else:
-                    target = args.get("file_path") or args.get("path") or args.get("command") or args.get("url") or ""
-                    self._add({"art": "werkzeug", "titel": _clean(f"{name} {target}".strip(), 200),
-                               "detail": _clean(str(args)[:600])})
+                self.werkzeug(str(name), getattr(block, "input", None) or {},
+                              tool_use_id=str(getattr(block, "id", None) or ""), parent=parent)
+
+    def denken(self, text: str, *, parent: str = "") -> None:
+        step = {"art": "denken", "titel": _clean(text.strip().split("\n", 1)[0], 200), "detail": _clean(text)}
+        if parent:
+            step["parent_tool_use_id"] = parent
+        self._add(step)
+
+    def werkzeug(self, name: str, args: dict, *, tool_use_id: str = "", parent: str = "") -> None:
+        args = args if isinstance(args, dict) else {}
+        if name in ("Task", "Agent"):
+            sub = str(args.get("subagent_type") or args.get("agent") or "")
+            step = {"art": "unteragent", "rolle": sub, "titel": _clean(args.get("description") or sub, 200),
+                    "detail": _clean(args.get("prompt") or "")}
+        else:
+            target = args.get("file_path") or args.get("path") or args.get("command") or args.get("url") or ""
+            step = {"art": "werkzeug", "titel": _clean(f"{name} {target}".strip(), 200),
+                    "detail": _clean(str(args)[:600])}
+        if tool_use_id:
+            step["tool_use_id"] = tool_use_id
+            self.offen[tool_use_id] = self.clock()
+        if parent:
+            step["parent_tool_use_id"] = parent
+        self._add(step)
+
+    def ausgabe(self, tool_use_id: str, inhalt, *, fehler: bool = False) -> None:
+        """Nachtrag zum Schritt mit dieser `tool_use_id`; Ergebnisse zu unbekannten Aufrufen werden übergangen."""
+        start = self.offen.pop(tool_use_id, None)
+        if start is None:
+            return
+        self._add({"tool_use_id": tool_use_id, "ausgabe": _clean(_als_text(inhalt), MAX_AUSGABE),
+                   "dauer_ms": max(0, int(round((self.clock() - start) * 1000))), "fehler": bool(fehler)})
 
     def _add(self, step: dict) -> None:
         self.pending.append(step)
@@ -103,6 +143,23 @@ class StepRecorder:
         self._add({"art": "fehler" if error else "ergebnis", "titel": _clean(text.strip().split("\n", 1)[0], 200),
                    "detail": _clean(text, 3000)})
         self.flush()
+
+
+def _als_text(inhalt) -> str:
+    """Inhalt eines Werkzeug-Ergebnisses als Text: Zeichenkette oder Liste von Blöcken ({type: text, text})."""
+    if inhalt is None:
+        return ""
+    if isinstance(inhalt, str):
+        return inhalt
+    if isinstance(inhalt, list):
+        teile = []
+        for item in inhalt:
+            if isinstance(item, dict):
+                teile.append(str(item.get("text") or (f"[{item.get('type')}]" if item.get("type") else "")))
+            else:
+                teile.append(str(getattr(item, "text", None) or item))
+        return "\n".join(t for t in teile if t)
+    return str(inhalt)
 
 
 MAX_UPLOAD = 4 * 1024 * 1024

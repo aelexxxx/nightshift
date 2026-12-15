@@ -221,6 +221,9 @@ instructions; Nightshift executes them:
   checks every 60 s); it does only those tasks, at most 40 turns, no reflection, and does not block the nightly run.
 - **Steps**: tool calls, subagent calls and the result are sent as steps of the run
   (`POST /api/agents/runs/<id>/schritte`), visible in Zander's Organigramm under *Arbeit*. Secrets are cut out.
+  Each tool step carries its `tool_use_id`, steps inside a subagent also `parent_tool_use_id`, so Zander nests them.
+  When the tool result arrives, a follow-up with the same `tool_use_id` adds `ausgabe` (shortened), `dauer_ms` and
+  `fehler`. Kimi runs send the call ids and tool outputs the CLI prints.
 - **Learned**: the nightly reflection writes the role's `## Gelernt` in Zander instead of `OVERRIDES.md`.
 - **Mirror**: after each run STATE.md, LESSONS.md, KPIs and goals are mirrored to the role, so Alex can talk to
   the role in Zander's chat (`/mit <rolle>` in Telegram).
