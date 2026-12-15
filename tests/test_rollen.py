@@ -409,6 +409,36 @@ class HandoverTest(RoleRunTest):
         self.assertEqual(z.uebergaben, [True])
         self.assertIn("neu gestartet", z.of("task_done")[0][2])
 
+    def test_pause_cancels_run_and_hands_over(self):
+        """Zanders paused im Herzschlag stoppt nur diesen Lauf und öffnet seinen Auftrag zur Übergabe."""
+        z = FakeZander(tasks=[{"id": 7, "directive": "Neubau", "modus": "sofort"}])
+        started = asyncio.Event()
+
+        def heartbeat(status="bereit", **kw):
+            z.calls.append(("heartbeat", status))
+            return {"paused": bool(kw.get("run_id") and started.is_set())}
+
+        z.heartbeat = heartbeat
+
+        async def fake_query(prompt, options):
+            started.set()
+            await asyncio.sleep(30)
+            yield None
+
+        async def main():
+            settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+            with mock.patch.object(engine, "query", fake_query), \
+                    mock.patch.object(engine, "LEBT_SEKUNDEN", 0.01), \
+                    mock.patch.object(engine.ZanderClient, "from_env", lambda slug=None: z):
+                return await asyncio.wait_for(
+                    engine.run_night(self.company, settings, verbose=False, modus="auftrag"), timeout=2)
+
+        meta = asyncio.run(main())
+        self.assertIn("paused", meta["skipped"])
+        self.assertEqual(z.uebergaben, [True])
+        self.assertEqual([c[2] for c in z.of("report")], ["uebersprungen"])
+        self.assertIn("angehalten", z.of("task_done")[0][2].lower())
+
     def test_continuation_and_kimi_executor(self):
         from nightshift.zander_client import tasks_block
         block = tasks_block([{"id": 5, "directive": "Belege", "arbeitsstand": "## Plan\n- Quellen gelesen", "versuche": 1}])
