@@ -119,6 +119,25 @@ class ZanderClientTest(unittest.TestCase):
         c.task_done(3, result="erledigt", run_id=7)
         self.assertEqual(_Handler.calls[-1]["path"], "/api/agents/tasks/3/done")
 
+    def test_schritte_with_check_and_old_zander(self):
+        """ICM5n: `pruefung` geht mit; lehnt Zander den Stapel ab, gehen die Schritte ohne sie hinaus."""
+        c = self.client()
+        step = {"art": "ergebnis", "titel": "Prüfung 01", "tool_use_id": "pruefung:01", "pruefung": "pass"}
+        _Handler.responses["/api/agents/runs/7/schritte"] = (200, {"gespeichert": 1})
+        self.assertTrue(c.schritte(7, [step]))
+        self.assertEqual(_Handler.calls[-1]["body"]["schritte"][0]["pruefung"], "pass")
+        # Zander lehnt den Stapel ab: Schritte gehen ohne pruefung hinaus, der Lauf hält nicht an
+        _Handler.calls = []
+        _Handler.responses["/api/agents/runs/7/schritte"] = (400, {"error": "unbekannt"})
+        self.assertFalse(c.schritte(7, [step]))
+        self.assertEqual(len(_Handler.calls), 2)
+        self.assertNotIn("pruefung", _Handler.calls[1]["body"]["schritte"][0])
+        # ohne pruefung: ein einziger Versuch, unverändert
+        _Handler.calls = []
+        self.assertFalse(c.schritte(7, [{"art": "denken", "titel": "x"}]))
+        self.assertEqual(len(_Handler.calls), 1)
+        self.assertFalse(c.schritte(None, [step]))
+
     def test_errors_never_raise(self):
         _Handler.responses["/api/agents/heartbeat"] = (403, {"error": "Agent passt nicht zum Token"})
         c = self.client()

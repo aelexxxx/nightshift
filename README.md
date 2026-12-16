@@ -229,6 +229,17 @@ instructions; Nightshift executes them:
   Each tool step carries its `tool_use_id`, steps inside a subagent also `parent_tool_use_id`, so Zander nests them.
   When the tool result arrives, a follow-up with the same `tool_use_id` adds `ausgabe` (shortened), `dauer_ms` and
   `fehler`. Kimi runs send the call ids and tool outputs the CLI prints.
+- **Step checks (`check.md`, Zander ICM5)**: inside the company folder, a workflow checked out from Zander has one
+  folder per step, `NN_<id>/` with `CONTEXT.md` (contract, section `## Prüfung`), `ausgabe/` and `check.md`. A step
+  ends when the agent writes into a later step of the same workflow, or when the run ends. Nightshift then checks
+  the step's `ausgabe/` against its `Prüfung` (mechanically when that suffices: no output → fail, no criterion → pass;
+  otherwise one tool-less model call on the run's own access) and writes `pass` or `fail: <Grund>` as the first line
+  of `check.md`. The result goes to Zander as a step with `pruefung`. If Zander accepts a `fail`, the write into the
+  next step is denied, the session stops, the run is reported as handed over (`uebersprungen`) and its tasks reopen:
+  Zander asks Alex, and his answer wakes the role. A `fail` stands until `check.md` says `pass` or `ausgabe/` changed
+  after it (then it is checked again). If Zander does not take the field (unreachable or rejected), the steps are
+  sent again without it and the run continues as before. Not for the Kimi Code CLI executor (no hooks there).
+  Code: `nightshift/pruefung.py`, tests: `tests/test_pruefung.py`.
 - **Learned**: the nightly reflection writes the role's `## Gelernt` in Zander instead of `OVERRIDES.md`.
 - **Mirror**: after each run STATE.md, LESSONS.md, KPIs and goals are mirrored to the role, so Alex can talk to
   the role in Zander's chat (`/mit <rolle>` in Telegram).
