@@ -9,7 +9,8 @@ Umgebung (.env):
     ZANDER_AGENT   Kennung des Agenten in Zander (Vorgabe: nightshift). Jede Firma meldet sich als
                    <ZANDER_AGENT>/<firma>, damit Zander Läufe und Aufträge je Firma zeigt.
 
-Was Zander steuert: Pausieren (der Lauf entfällt), Tagesbudget (verbraucht -> Lauf entfällt), Autonomie
+Was Zander steuert: Pausieren (kein neuer Lauf; ein laufender Lauf wird am nächsten Herzschlag sauber übergeben),
+Tagesbudget (verbraucht -> Lauf entfällt), Autonomie
 (draft/full überschreibt company.yaml für diesen Lauf), Aufträge, die Alex im Dashboard oder per Telegram gibt (sie
 werden zur Direktive des Laufs; „sofort“ startet einen Lauf auf Abruf), und über das Organigramm die Rolle selbst:
 Anweisung, Unteragenten, Nachtzeit, Modell. Nightshift ist der Arbeitsmodus dieser Rolle.
@@ -194,8 +195,8 @@ class ZanderClient:
 
     def task_done(self, task_id: int, *, status: str = "erledigt", result: str = "", run_id: int | None = None,
                   uebergabe: bool = False) -> None:
-        """`uebergabe=True`: der Lauf brach ab (Limit); Zander öffnet den Auftrag mit Arbeitsstand wieder zur
-        Fortsetzung durch den nächsten Lauf."""
+        """`uebergabe=True`: der Lauf brach ab (Limit, Pause oder Neustart); Zander öffnet den Auftrag mit Arbeitsstand
+        wieder zur Fortsetzung durch den nächsten Lauf."""
         body = {"status": status, "result": result[:8000], "run_id": run_id}
         if uebergabe:
             body["uebergabe"] = True
@@ -203,22 +204,35 @@ class ZanderClient:
 
 
 STRUCTURED_KEYS = ("ergebnisse", "fragen_an_alex", "aufgaben_fuer_alex", "artefakte", "kennzahlen", "betrieb")
+LOCAL_KEYS = ("entscheidungen",)   # bleibt in Nightshift: Antworten auf eigene Fragen (Auftrag mit art = "frage")
+# Kategorien einer Frage oder Aufgabe (Zander: docs/GRUNDFORM.md §11). Alex betreffen die ersten fünf.
+KATEGORIEN_ALEX = ("persoenlich", "geld", "zugang", "aussen", "richtung")
+KATEGORIE_EIGEN = "eigene_arbeit"
 
 REPORT_NOTE = """
 For the owner's knowledge system Zander, also write journal/{today}.zander.json (UTF-8, valid JSON, German text):
 {{"ergebnisse": [{{"text": "one self-contained sentence", "art": "wissen", "thema": "short topic",
                    "belege": ["author year, title or URL"]}}],
-  "fragen_an_alex": ["a question only the owner can answer"],
-  "aufgaben_fuer_alex": [{{"titel": "a task for the owner himself", "faellig": "YYYY-MM-DD or empty"}}],
+  "fragen_an_alex": [{{"text": "a question only the owner can answer", "kategorie": "geld", "grund": "one sentence"}}],
+  "aufgaben_fuer_alex": [{{"titel": "a task for the owner himself", "text": "what exactly", "faellig": "YYYY-MM-DD or empty",
+                          "kategorie": "zugang", "grund": "one sentence"}}],
   "artefakte": [{{"pfad": "workspace/...", "titel": "...", "zusammenfassung": "one sentence"}}],
-  "kennzahlen": {{"kpi_name": 0}}}}
+  "kennzahlen": {{"kpi_name": 0}},
+  "entscheidungen": {{"<id of a [zander-task] that is your own question>": "your decision in one or two sentences"}}}}
 Rules for this file:
 - "ergebnisse": only knowledge worth keeping in a year: claims, numbers, definitions and results from what you read
   or computed tonight, each with its source. Name who says it (the author, or "Nightshift berechnet"), never "ich",
   and never attribute your own work to the owner. Nothing about operations: no budget, limits, costs, files written,
   progress counts or plans. At most 8; an empty list is fine.
-- "aufgaben_fuer_alex": only what the owner must do himself (at most 3). Your own next steps stay in STATE.md.
-- "fragen_an_alex": at most 3, only questions that block or steer your work.
+- "fragen_an_alex" and "aufgaben_fuer_alex" (at most 3 each) are only for what the owner alone can decide or do.
+  Every entry carries a "kategorie": persoenlich (only he knows it), geld (spending, prices, contracts),
+  zugang (accounts, keys, permissions), aussen (publishing, contact with third parties), richtung (the goal of a
+  project). "grund" says in one sentence why it needs him. Questions about your own work (approach, sources, tools,
+  form, order of tasks) are not his: decide them yourself, note the decision in STATE.md and leave them out of
+  the file. Your own next steps stay in STATE.md. An entry without a kategorie is still accepted but gets sorted by
+  guesswork, so always set one.
+- "entscheidungen": only for [zander-task] entries marked as your own question: key is the task id, value your
+  decision. Zander closes the task with it.
 """
 
 
@@ -232,7 +246,7 @@ def load_structured(journal_dir, today: str) -> dict:
         return {}
     if not isinstance(data, dict):
         return {}
-    return {k: data[k] for k in STRUCTURED_KEYS if k in data and isinstance(data[k], (list, dict))}
+    return {k: data[k] for k in STRUCTURED_KEYS + LOCAL_KEYS if k in data and isinstance(data[k], (list, dict))}
 
 
 def tasks_block(tasks: list[dict]) -> str:
@@ -244,7 +258,9 @@ def tasks_block(tasks: list[dict]) -> str:
     for t in tasks:
         directive = " ".join(str(t.get("directive", "")).split())[:6000]   # Werkstatt-Aufträge sind lang
         project = (t.get("project") or {}).get("title") if isinstance(t.get("project"), dict) else None
-        lines.append(f"- [zander-task {t['id']}] {directive}" + (f" (project: {project})" if project else ""))
+        own = ("(YOUR OWN QUESTION from an earlier run: decide it yourself and put the decision under "
+               f"\"entscheidungen\" with key \"{t['id']}\" in the Zander JSON) " if t.get("art") == "frage" else "")
+        lines.append(f"- [zander-task {t['id']}] {own}{directive}" + (f" (project: {project})" if project else ""))
         state = str(t.get("arbeitsstand") or "").strip()
         if state:
             lines.append(f"  CONTINUATION (attempt {int(t.get('versuche') or 0) + 1}): an earlier run stopped. Continue "
@@ -253,8 +269,21 @@ def tasks_block(tasks: list[dict]) -> str:
     lines.append("While working on a [zander-task], record your progress with the Zander MCP tool `stand_schreiben` "
                  "(auftrag_id, Markdown: plan, done, next step, open questions, files touched) after each major step, "
                  "so another agent can take over if you stop. Save result files right away with `datei_ablegen`; ask "
-                 "the owner with `frage_stellen` only when you cannot continue sensibly without an answer.")
+                 "the owner with `frage_stellen` only when only he can decide, and always with `kategorie` "
+                 f"({', '.join(KATEGORIEN_ALEX)}). If Zander answers `an: \"rolle\"`, it is your own work: decide it "
+                 "yourself and record the decision with `stand_schreiben`.")
     return "\n".join(lines)
+
+
+def task_result(task: dict, struktur: dict | None, fallback: str) -> str:
+    """Ergebnis, mit dem ein Auftrag abgeschlossen wird. Bei einer eigenen Frage (`art = "frage"`) ist es die
+    Entscheidung aus `entscheidungen` der Zander-Datei; fehlt sie, bleibt `fallback` (Bericht des Laufs)."""
+    if task.get("art") == "frage":
+        decisions = (struktur or {}).get("entscheidungen")
+        decision = str(decisions.get(str(task.get("id"))) or "").strip() if isinstance(decisions, dict) else ""
+        if decision:
+            return decision[:4000]
+    return fallback
 
 
 def summary_of(final_text: str, reflection: dict | None = None) -> str:

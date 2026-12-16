@@ -139,6 +139,10 @@ just X, it's Y" constructions, rule-of-three addiction, summary endings,
 uniform rhythm …) that every public word must be stripped of. Add your own
 skill: create a folder + SKILL.md, done — every company benefits immediately.
 
+When Zander assigns skills to a role, a run uses those instead: their current text is written to
+`<company>/.skills/<name>/SKILL.md`, stale entries are removed, and the prompt index points there. With no assigned role
+skills, the `company.yaml` selection above remains in effect.
+
 ## The self-optimization loop
 
 After every run a cheap reflection pass reads the journal and KPI history,
@@ -195,8 +199,9 @@ Zander is unreachable a run continues normally (warnings only).
 Each company appears in Zander as `nightshift/<company-slug>`. Per run:
 
 - **Before**: a heartbeat fetches the controls set in Zander. *Paused* → the run
-  is skipped. *Daily budget used up* → skipped. *Autonomy* `draft`/`full` set in
-  Zander → overrides `company.yaml` for this run.
+  is skipped; an already running agent stops at the next heartbeat and hands its
+  claimed tasks back with their work state. *Daily budget used up* → skipped.
+  *Autonomy* `draft`/`full` set in Zander → overrides `company.yaml` for this run.
 - **Directives**: open tasks given in Zander are claimed and added to tonight's
   prompt as `[zander-task <id>]`; the Morning Report should answer each by id.
 - **After**: the Morning Report, cost, turns and self-grade are sent as the run
@@ -221,11 +226,22 @@ instructions; Nightshift executes them:
   checks every 60 s); it does only those tasks, at most 40 turns, no reflection, and does not block the nightly run.
 - **Steps**: tool calls, subagent calls and the result are sent as steps of the run
   (`POST /api/agents/runs/<id>/schritte`), visible in Zander's Organigramm under *Arbeit*. Secrets are cut out.
+  Each tool step carries its `tool_use_id`, steps inside a subagent also `parent_tool_use_id`, so Zander nests them.
+  When the tool result arrives, a follow-up with the same `tool_use_id` adds `ausgabe` (shortened), `dauer_ms` and
+  `fehler`. Kimi runs send the call ids and tool outputs the CLI prints.
 - **Learned**: the nightly reflection writes the role's `## Gelernt` in Zander instead of `OVERRIDES.md`.
 - **Mirror**: after each run STATE.md, LESSONS.md, KPIs and goals are mirrored to the role, so Alex can talk to
   the role in Zander's chat (`/mit <rolle>` in Telegram).
 - **New companies**: a new agent role accepted in Zander appears as a company folder by itself (from
   `companies/_template`, mode `interesse`) at the next sync (every 10 minutes).
+
+- **Questions and tasks for Alex**: every entry in `fragen_an_alex` / `aufgaben_fuer_alex` carries a `kategorie`
+  (`persoenlich`, `geld`, `zugang`, `aussen`, `richtung`) and a one-sentence `grund`; the same `kategorie` goes into
+  the MCP tool `frage_stellen`. Only these reach Alex's inbox. Questions about the company's own work are decided by
+  the company itself (Zander answers `an: "rolle"`): the decision goes into STATE.md. A question left over from an
+  earlier run comes back as a claimed task with `art = "frage"`; the run decides it and closes the task with the
+  decision (`entscheidungen` in the Zander JSON, key = task id). Questions always come from the company's own account
+  (`nightshift/<company>`, header `X-Zander-Agent`), never the main account, which claims no tasks.
 
 - **Files and goals**: files named under `artefakte` in the structured report (inside the company folder, at most
   4 MB, 15 per run) are uploaded to Zander and shown in its *Zentrale*. Without goals in Zander, the company proposes

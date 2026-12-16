@@ -7,6 +7,7 @@ Run:  python -m unittest tests.test_rollen
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -32,12 +33,27 @@ class TextBlock:
 class ToolUseBlock:
     name: str
     input: dict = field(default_factory=dict)
+    id: str = ""
+
+
+@dataclass
+class ToolResultBlock:
+    tool_use_id: str
+    content: object = None
+    is_error: bool | None = None
 
 
 @dataclass
 class AssistantMessage:
     content: list = field(default_factory=list)
     error: str | None = None
+    parent_tool_use_id: str | None = None
+
+
+@dataclass
+class UserMessage:
+    content: object = ""
+    parent_tool_use_id: str | None = None
 
 
 @dataclass
@@ -82,6 +98,7 @@ class FakeZander:
 
     def report(self, **kw):
         self.calls.append(("report", kw.get("title"), kw.get("status")))
+        self.struktur = kw.get("struktur")
         return {}
 
     def task_done(self, task_id, **kw):
@@ -132,6 +149,49 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(steps[2]["rolle"], "forschung")
         self.assertNotIn("sk-abcdefghijkl1234", steps[2]["detail"])
 
+    def test_step_recorder_parents_output_duration(self):
+        z = FakeZander()
+        uhr = iter([10.0, 10.5, 11.0, 11.25, 14.0])
+        rec = rollen.StepRecorder(z, 7, clock=lambda: next(uhr))
+        rec(AssistantMessage([ToolUseBlock("Task", {"subagent_type": "forschung", "description": "Quellen",
+                                                    "prompt": "Finde Belege"}, id="tu_sub")]))          # 10.0
+        rec(AssistantMessage([TextBlock("Ich suche")], parent_tool_use_id="tu_sub"))
+        rec(AssistantMessage([ToolUseBlock("Read", {"file_path": "a.md"}, id="tu_a"),                   # 10.5
+                              ToolUseBlock("Bash", {"command": "ls"}, id="tu_b")],                        # 11.0
+                             parent_tool_use_id="tu_sub"))
+        rec(UserMessage([ToolResultBlock("tu_a", "x" * 5000 + " token=sk-abcdefghijkl1234")],            # 11.25
+                        parent_tool_use_id="tu_sub"))
+        rec(UserMessage([ToolResultBlock("tu_unbekannt", "egal"), {"kaputt": True}]))
+        rec(UserMessage("nur Text"))
+        rec(UserMessage([ToolResultBlock("tu_sub", [{"type": "text", "text": "Drei Belege"},              # 14.0
+                                                    {"type": "image"}], is_error=False)]))
+        rec.result("Fertig")
+        steps = [s for c in z.of("schritte") for s in c[2]]
+        sub, denken, read, bash, read_aus, sub_aus, ergebnis = steps
+        self.assertEqual((sub["art"], sub["tool_use_id"]), ("unteragent", "tu_sub"))
+        self.assertNotIn("parent_tool_use_id", sub)
+        self.assertEqual(denken["parent_tool_use_id"], "tu_sub")
+        self.assertEqual((read["tool_use_id"], read["parent_tool_use_id"]), ("tu_a", "tu_sub"))
+        self.assertEqual(bash["tool_use_id"], "tu_b")
+        # Nachtrag: gekürzt, Geheimnis ersetzt, Dauer, Fehler
+        self.assertEqual(read_aus["tool_use_id"], "tu_a")
+        self.assertEqual(read_aus["dauer_ms"], 750)
+        self.assertIs(read_aus["fehler"], False)
+        self.assertLessEqual(len(read_aus["ausgabe"]), rollen.MAX_AUSGABE)
+        self.assertTrue(read_aus["ausgabe"].endswith("…"))
+        self.assertNotIn("art", read_aus)
+        self.assertEqual(sub_aus, {"tool_use_id": "tu_sub", "ausgabe": "Drei Belege\n[image]", "dauer_ms": 4000,
+                                   "fehler": False})
+        self.assertEqual(ergebnis["art"], "ergebnis")
+        self.assertEqual(rec.offen, {"tu_b": 11.0})       # Ergebnis fehlt: kein Nachtrag, kein Fehler
+        rec2 = rollen.StepRecorder(z, 7, clock=lambda: 0.0)
+        rec2.werkzeug("Bash", {"command": "x"}, tool_use_id="t1")
+        rec2.ausgabe("t1", "Fehler: token=sk-abcdefghijkl1234", fehler=True)
+        rec2.flush()
+        nachtrag = z.of("schritte")[-1][2][-1]
+        self.assertTrue(nachtrag["fehler"])
+        self.assertNotIn("sk-abcdefghijkl1234", nachtrag["ausgabe"])
+
     def test_companies_from_zander_and_night_time(self):
         tmp = Path(tempfile.mkdtemp())
         try:
@@ -162,7 +222,7 @@ class RoleRunTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run(self, zander, modus, *, reflection=None, limit=False, settings=None):
+    def _run(self, zander, modus, *, reflection=None, limit=False, settings=None, zander_json=None):
         seen = []
 
         async def fake_query(prompt, options):
@@ -175,8 +235,8 @@ class RoleRunTest(unittest.TestCase):
                 (self.company / "workspace" / "SPEC.md").write_text("# Spec", encoding="utf-8")
                 (self.company / "journal").mkdir(exist_ok=True)
                 (self.company / "journal" / f"{stem}.zander.json").write_text(
-                    '{"artefakte": [{"pfad": "workspace/SPEC.md", "titel": "Spec"}, {"pfad": "../../etc/passwd"}]}',
-                    encoding="utf-8")
+                    zander_json or '{"artefakte": [{"pfad": "workspace/SPEC.md", "titel": "Spec"}, '
+                    '{"pfad": "../../etc/passwd"}]}', encoding="utf-8")
             seen[-1]["model"] = options.model
             if limit:
                 yield ResultMessage(result="Claude usage limit reached", is_error=True, api_error_status=429)
@@ -224,6 +284,28 @@ class RoleRunTest(unittest.TestCase):
         self.assertEqual([g["messgroesse"] for g in goals["ziele"]], ["signups", "revenue_usd"])
         self.assertEqual(goals["nordstern"], "First paying customer")
 
+    def test_own_question_is_closed_with_the_decision(self):
+        """N1: Ein Auftrag mit art = "frage" endet mit der Entscheidung, die übrigen mit dem Bericht des Laufs."""
+        z = FakeZander(tasks=[
+            {"id": 5, "art": "frage", "directive": "Deine Frage zur eigenen Arbeit: Welche Quellen zuerst?",
+             "modus": "sofort"},
+            {"id": 6, "art": "auftrag", "directive": "Belege finden", "modus": "sofort"},
+            {"id": 7, "art": "frage", "directive": "Deine Frage zur eigenen Arbeit: Wie benennen?",
+             "modus": "sofort"}])
+        _, seen = self._run(z, "auftrag", zander_json=json.dumps({
+            "entscheidungen": {"5": "Erst Primärquellen, dann Übersichten.", "6": "gehört nicht dazu"},
+            "fragen_an_alex": [{"text": "Darf ich das Abo kündigen?", "kategorie": "geld", "grund": "Vertrag"}]}))
+        self.assertIn("YOUR OWN QUESTION", seen[0]["prompt"])
+        self.assertIn('key \"5\"', seen[0]["prompt"])
+        done = {c[1]: c[2] for c in z.of("task_done")}
+        self.assertEqual(done[5], "Erst Primärquellen, dann Übersichten.")
+        self.assertEqual(done[6], "Ergebnis: drei Belege gefunden")          # kein Spruch für Aufträge
+        self.assertEqual(done[7], "Ergebnis: drei Belege gefunden")          # ohne Entscheidung: Bericht des Laufs
+        # Frage mit Kategorie und Grund geht unverändert an Zander; die lokale Entscheidung bleibt hier
+        self.assertEqual(z.struktur["fragen_an_alex"],
+                         [{"text": "Darf ich das Abo kündigen?", "kategorie": "geld", "grund": "Vertrag"}])
+        self.assertIn("entscheidungen", z.struktur)
+
     def test_goals_from_zander_reach_the_prompt(self):
         role = {**ROLE, "ziele": [{"titel": "Fünf Vorschläge", "messgroesse": "vorschlaege", "zielwert": "5",
                                    "aktuell": 3, "fortschritt": 60}]}
@@ -234,6 +316,46 @@ class RoleRunTest(unittest.TestCase):
 
         # das Journal blockiert den Nachtlauf nicht
         self.assertFalse((self.company / "journal" / f"{date.today().isoformat()}.md").exists())
+
+    def test_zander_skills_replace_local_library(self):
+        from nightshift import skills as skills_mod
+
+        name = "tdd-" + "x" * 45
+        text = "# Testgetrieben\n\nErst den Test, dann den Code.\n"
+        root = self.company / ".skills"
+        stale = root / "alt"
+        stale.mkdir(parents=True)
+        (stale / "SKILL.md").write_text("alt", encoding="utf-8")
+        role = {**ROLE, "skills": [
+            {"name": name, "beschreibung": "Tests zuerst.", "text": text},
+            {"name": "../böse", "beschreibung": "ungültig", "text": "weg"},
+            {"name": "x" * 65, "beschreibung": "zu lang", "text": "weg"},
+        ]}
+        z = FakeZander(tasks=[{"id": 10, "directive": "Code verbessern", "modus": "sofort"}], role=role)
+        _, seen = self._run(z, "auftrag")
+
+        skill_file = root / name / "SKILL.md"
+        self.assertEqual(skill_file.read_text(encoding="utf-8"), text)
+        self.assertFalse(stale.exists())
+        self.assertEqual([p.name for p in root.iterdir()], [name])
+        self.assertIn(f"- **{name}** — Tests zuerst.", seen[0]["system"])
+        self.assertIn(f"→ Read: {skill_file}", seen[0]["system"])
+        self.assertNotIn(str(skills_mod.SKILLS_DIR / "copywriting" / "SKILL.md"), seen[0]["system"])
+
+    def test_local_skills_without_zander_or_role_skills(self):
+        from nightshift import skills as skills_mod
+
+        root = self.tmp / "lokale-skills"
+        skill_file = root / "lokal" / "SKILL.md"
+        skill_file.parent.mkdir(parents=True)
+        skill_file.write_text("---\nname: lokal\ndescription: Lokale Anleitung.\n---\n# Lokal\n", encoding="utf-8")
+        empty_role = FakeZander(tasks=[{"id": 11, "directive": "x", "modus": "sofort"}],
+                                role={**ROLE, "skills": []})
+        for z, modus in ((None, "nacht"), (empty_role, "auftrag")):
+            with self.subTest(zander=z is not None), mock.patch.object(skills_mod, "SKILLS_DIR", root):
+                _, seen = self._run(z, modus)
+            self.assertIn("- **lokal** — Lokale Anleitung.", seen[0]["system"])
+            self.assertIn(f"→ Read: {skill_file}", seen[0]["system"])
 
     def test_night_run_sends_learned_to_role(self):
         z = FakeZander()
@@ -286,6 +408,36 @@ class HandoverTest(RoleRunTest):
         self.assertEqual(metas[0]["lebt"], engine.LEBT_SEKUNDEN)
         self.assertEqual(z.uebergaben, [True])
         self.assertIn("neu gestartet", z.of("task_done")[0][2])
+
+    def test_pause_cancels_run_and_hands_over(self):
+        """Zanders paused im Herzschlag stoppt nur diesen Lauf und öffnet seinen Auftrag zur Übergabe."""
+        z = FakeZander(tasks=[{"id": 7, "directive": "Neubau", "modus": "sofort"}])
+        started = asyncio.Event()
+
+        def heartbeat(status="bereit", **kw):
+            z.calls.append(("heartbeat", status))
+            return {"paused": bool(kw.get("run_id") and started.is_set())}
+
+        z.heartbeat = heartbeat
+
+        async def fake_query(prompt, options):
+            started.set()
+            await asyncio.sleep(30)
+            yield None
+
+        async def main():
+            settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
+            with mock.patch.object(engine, "query", fake_query), \
+                    mock.patch.object(engine, "LEBT_SEKUNDEN", 0.01), \
+                    mock.patch.object(engine.ZanderClient, "from_env", lambda slug=None: z):
+                return await asyncio.wait_for(
+                    engine.run_night(self.company, settings, verbose=False, modus="auftrag"), timeout=2)
+
+        meta = asyncio.run(main())
+        self.assertIn("paused", meta["skipped"])
+        self.assertEqual(z.uebergaben, [True])
+        self.assertEqual([c[2] for c in z.of("report")], ["uebersprungen"])
+        self.assertIn("angehalten", z.of("task_done")[0][2].lower())
 
     def test_continuation_and_kimi_executor(self):
         from nightshift.zander_client import tasks_block
