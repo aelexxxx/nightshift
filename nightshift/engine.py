@@ -9,10 +9,10 @@ import os
 from datetime import date, datetime
 from pathlib import Path
 
-from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, query
+from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, HookMatcher, query
 
 from . import goals as goals_mod
-from . import kimi_cli, reporting, rollen, selfopt
+from . import kimi_cli, pruefung, reporting, rollen, selfopt
 from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_of, task_result, tasks_block
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
@@ -302,6 +302,8 @@ async def run_night(company_path: Path, settings: Settings,
         if not start_model:
             return {"skipped": f"{company.slug}: Ausführer openrouter ohne Modell (Rolle: modell)."}
         start_env.update(settings.openrouter_env(start_model))
+    # Prüfung je Schritt (check.md): bevor der Agent in einen späteren Schrittordner schreibt
+    waechter = pruefung.Schrittpruefung(company.path)
     options = ClaudeAgentOptions(
         system_prompt=_system_prompt(settings, company, ledger, role),
         model=start_model,
@@ -312,7 +314,16 @@ async def run_night(company_path: Path, settings: Settings,
         agents=rollen.merge_subagents(load_subagents(), role, _subagent),
         env=start_env,
         setting_sources=[],
+        hooks={"PreToolUse": [HookMatcher(matcher=pruefung.SCHREIBEND, hooks=[waechter.vor_werkzeug])]},
     )
+
+    async def urteil(prompt_text: str) -> str:
+        """Urteil für eine Schrittprüfung: derselbe Zugang wie der Lauf, ohne Werkzeuge."""
+        pruef = dataclasses.replace(options, system_prompt=pruefung.SYSTEM, max_turns=2, allowed_tools=[],
+                                    permission_mode="default", mcp_servers={}, agents=None, hooks=None)
+        return (await run_agent(prompt_text, pruef, verbose=False))["final_text"]
+
+    waechter.urteil = urteil
 
     extra = (f"\nAdditional directive from the owner (do this first): {extra_task}"
              if extra_task else "")
@@ -346,6 +357,7 @@ async def run_night(company_path: Path, settings: Settings,
                                         "rolle": bool(role), "lebt": LEBT_SEKUNDEN})
         zander.heartbeat("laeuft", current_task=title, autonomy=company.autonomy, run_id=run_id)
     recorder = rollen.StepRecorder(zander, run_id)
+    waechter.melden = recorder.pruefung
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
     pausiert = asyncio.Event()
@@ -419,6 +431,9 @@ async def run_night(company_path: Path, settings: Settings,
 
     if ping:
         ping.cancel()
+    if not use_kimi_cli:
+        await waechter.am_ende()
+    halt = waechter.halt   # eine Prüfung ist durchgefallen: der Lauf wartet auf Alex' Antwort
     final_text, num_turns = result["final_text"], result["turns"]
     # Mit dem Abo ist der Betrag nur ein Gegenwert: er zählt nicht gegen monthly_budget_usd
     equivalent = result["cost_usd"]
@@ -464,6 +479,8 @@ async def run_night(company_path: Path, settings: Settings,
         "gegenwert_usd": round(equivalent, 4) if access == "abo" else None,
         "ledger": ledger.status(),
     }
+    if halt:
+        run_meta["angehalten"] = halt
 
     reporting.send_morning_report(settings, company, final_text, run_meta, reflection)
     if zander:
@@ -475,10 +492,15 @@ async def run_night(company_path: Path, settings: Settings,
         struktur["betrieb"] = {**(struktur.get("betrieb") or {}),
                                **{k: run_meta[k] for k in ("zugang", "turns", "duration_min", "cost_usd",
                                                            "gegenwert_usd") if run_meta.get(k) is not None}}
-        zander.report(run_id=run_id, external_id=external_id, status="fertig", title=title,
-                      summary=summary_of(final_text, reflection), report=final_text, cost_usd=cost_usd,
+        summary = (f"Angehalten: {halt}. " if halt else "") + summary_of(final_text, reflection)
+        zander.report(run_id=run_id, external_id=external_id, status="uebersprungen" if halt else "fertig",
+                      title=title, summary=summary, report=final_text, cost_usd=cost_usd,
                       turns=num_turns, grade=reflection.get("grade"), meta=run_meta, struktur=struktur)
         for t in zander_tasks:
+            if halt:   # weiter im nächsten Lauf, sobald Alex geantwortet hat
+                zander.task_done(t["id"], status="abgebrochen", result=f"Angehalten: {halt}"[:600], run_id=run_id,
+                                 uebergabe=True)
+                continue
             done = (final_text or "")[:4000] if on_demand else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
             zander.task_done(t["id"], result=task_result(t, struktur, done), run_id=run_id)
         named = list(struktur.get("artefakte") or [])
