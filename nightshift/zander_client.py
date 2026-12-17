@@ -113,9 +113,20 @@ class ZanderClient:
         self._post(f"/api/agents/werkstatt/abnahmen/{int(erzeugnis)}",
                    {"fassung": fassung, "ok": ok, "probleme": probleme, "bild_b64": bild_b64})
 
-    def schritte(self, run_id: int | None, steps: list[dict]) -> None:
-        if run_id and steps:
-            self._post(f"/api/agents/runs/{int(run_id)}/schritte", {"schritte": steps[:200]})
+    def schritte(self, run_id: int | None, steps: list[dict]) -> bool:
+        """Schritte senden; ein Schritt kann `pruefung` (`pass` oder `fail: <Grund>`, ICM5) mitgeben. -> angenommen?
+        Lehnt Zander den Stapel ab (etwa ein Zander, der `pruefung` nicht kennt), gehen die Schritte ohne `pruefung`
+        noch einmal hinaus und das Ergebnis ist False: der Lauf geht dann wie bisher weiter."""
+        if not run_id or not steps:
+            return False
+        path = f"/api/agents/runs/{int(run_id)}/schritte"
+        steps = steps[:200]
+        if self._post(path, {"schritte": steps}) is not None:
+            return True
+        ohne = [{k: v for k, v in s.items() if k != "pruefung"} for s in steps]
+        if ohne != steps:
+            self._post(path, {"schritte": ohne})
+        return False
 
     def gelernt(self, text: str) -> None:
         if text.strip():

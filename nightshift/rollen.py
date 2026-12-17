@@ -139,6 +139,18 @@ class StepRecorder:
             self.zander.schritte(self.run_id, self.pending)
         self.pending = []
 
+    def pruefung(self, titel: str, detail: str, zeile: str, schluessel: str) -> bool:
+        """Ergebnis einer Schrittprüfung (`pruefung.Schrittpruefung`) als eigener Schritt mit `pruefung`; derselbe
+        `schluessel` als `tool_use_id` trägt ein späteres Ergebnis am selben Schritt nach.
+        -> von Zander angenommen?"""
+        self.flush()
+        if not self.zander:
+            return False
+        self.count += 1
+        return bool(self.zander.schritte(self.run_id, [{"art": "ergebnis", "titel": _clean(titel, 200),
+                                                        "detail": _clean(detail), "tool_use_id": schluessel,
+                                                        "pruefung": zeile}]))
+
     def result(self, text: str, *, error: bool = False) -> None:
         self._add({"art": "fehler" if error else "ergebnis", "titel": _clean(text.strip().split("\n", 1)[0], 200),
                    "detail": _clean(text, 3000)})
