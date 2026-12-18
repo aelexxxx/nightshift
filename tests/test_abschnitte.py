@@ -95,6 +95,38 @@ class GitTest(unittest.TestCase):
         self.assertEqual(git(self.remote, "show", f"{BRANCH}:Suche"), "neu")
         self.assertEqual(git(self.remote, "branch", "--show-current"), "stabil")
 
+    def test_vom_auftrag_ueber_git_bis_zur_bestaetigten_sitzung(self):
+        zander = mock.Mock(spec=ZanderClient)
+        zander.heartbeat.return_value = {"paused": False}
+        zander.rolle.return_value = ROLE
+        zander.sitzungen_offen.return_value = [{"id": 8, "repo": REPO}]
+        zander.claim_tasks.return_value = [TASK]
+        zander.start_run.return_value = 7
+        zander.sitzung_melden.return_value = {"id": 8, "zustand": "fertig"}
+
+        async def agent(prompt, options, *args, **kwargs):
+            self.assertIn(str(self.a.ordner), prompt)
+            self.assertEqual(git(self.dest, "branch", "--show-current"), BRANCH)
+            self.commit_change()
+            return {"final_text": "Privater Bericht\nPR-TEXT: Suche getestet\nPR-BEREIT: Suche verbessern",
+                    "limit": "", "cost_usd": 0.1, "turns": 2, "transcript": []}
+
+        with mock.patch.object(ZanderClient, "from_env", return_value=zander), \
+                mock.patch.object(engine, "run_agent", agent), mock.patch.object(engine.reporting, "send_morning_report"), \
+                mock.patch.object(code_tools.requests, "post") as post:
+            post.return_value.status_code = 201
+            post.return_value.json.return_value = {"html_url": PR, "number": 42}
+            asyncio.run(engine.run_night(self.company, self.settings, modus="auftrag", verbose=False))
+            self.assertEqual(post.call_count, 1)
+            data = post.call_args.kwargs["json"]
+            self.assertEqual(data["head"], BRANCH)
+            self.assertIn("Suche getestet", data["body"])
+            self.assertNotIn("Privater Bericht", data["body"])
+        self.assertEqual(git(self.remote, "show", f"{BRANCH}:Suche"), "neu")
+        zander.sitzung_beanspruchen.assert_not_called()
+        zander.sitzung_melden.assert_called_once_with(8, "fertig", pr=PR, protokoll=mock.ANY)
+        self.assertIn(PR, zander.task_done.call_args.kwargs["result"])
+
     def test_falscher_branch_oder_repo(self):
         for changes in ({"branch": "main"}, {"repo": "fremd/projekt"}, {"branch": "agent/x\n"}):
             with self.subTest(changes), self.assertRaises(ValueError):
