@@ -356,10 +356,13 @@ def baue_filtergraph(plan: dict, quellen: dict[str, Path], textdateien: dict[int
         filters.append(f"[musik][sprache_sc]sidechaincompress=threshold={threshold:.6f}:ratio=8:attack=20:release=250"
                        "[ducked]")
         filters.append(f"[sprache_mix][ducked]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
-                       f"loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,atrim=duration={dauer:.6f}[aout]")
+                       "loudnorm=I=-14:TP=-1.5:LRA=11,"
+                       "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                       f"aresample=48000,atrim=duration={dauer:.6f}[aout]")
     else:
-        filters.append(f"[sprache]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,"
-                       f"atrim=duration={dauer:.6f}[aout]")
+        filters.append("[sprache]loudnorm=I=-14:TP=-1.5:LRA=11,"
+                       "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                       f"aresample=48000,atrim=duration={dauer:.6f}[aout]")
     return ";".join(filters)
 
 

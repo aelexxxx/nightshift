@@ -157,6 +157,14 @@ class EchterRenderTest(unittest.TestCase):
         print(f"F6 Render: {cls.result['render_s']:.3f}s, Prozess {cls.result['prozess_s']:.3f}s, "
               f"RAM-Hochwert {cls.result['max_rss_kb'] / 1024:.1f} MiB, Encoder {cls.result['encoder']}, "
               f"MP4 {cls.result['bytes']} Bytes")
+        ohne_musik = gueltiger_plan()
+        ohne_musik["clips"] = ohne_musik["clips"][:1]
+        ohne_musik["audio"].pop("musik_datei")
+        ohne_musik["untertitel"]["woerter"] = ohne_musik["untertitel"]["woerter"][:2]
+        cls.ohne_musik_plan = cls.root / "ohne-musik.json"
+        cls.ohne_musik_plan.write_text(json.dumps(ohne_musik), encoding="utf-8")
+        cls.ohne_musik_result = video_render.rendere_schnittplan(
+            cls.ohne_musik_plan, arbeitsordner=cls.root, timeout_s=180)
 
     @classmethod
     def tearDownClass(cls):
@@ -189,6 +197,16 @@ class EchterRenderTest(unittest.TestCase):
         self.assertEqual(preview.read_bytes()[:2], b"\xff\xd8")
         ass = Path(self.result["ass"])
         self.assertIn(r"\pos(540,1421)", ass.read_text(encoding="utf-8"))
+
+    def test_ohne_musik_ist_dieselbe_aac_ausgabe_moeglich(self):
+        result = self.ohne_musik_result
+        self.assertTrue(Path(result["video"]).is_file())
+        self.assertAlmostEqual(result["dauer_s"], 1.0, delta=0.01)
+        proc = subprocess.run([shutil.which("ffprobe"), "-v", "error", "-select_streams", "a:0",
+                               "-show_entries", "stream=codec_name,sample_rate", "-of", "json", result["video"]],
+                              check=True, capture_output=True, timeout=30)
+        stream = json.loads(proc.stdout)["streams"][0]
+        self.assertEqual(stream, {"codec_name": "aac", "sample_rate": "48000"})
 
     def test_render_ressourcen_und_grenzen_wurden_gemessen(self):
         self.assertGreater(self.result["render_s"], 0)
