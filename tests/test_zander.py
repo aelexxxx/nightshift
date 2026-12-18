@@ -119,6 +119,33 @@ class ZanderClientTest(unittest.TestCase):
         c.task_done(3, result="erledigt", run_id=7)
         self.assertEqual(_Handler.calls[-1]["path"], "/api/agents/tasks/3/done")
 
+    def test_abschnitt_sitzung_als_unterkonto(self):
+        c = self.client()
+        sitzung = {"id": 8, "abschnitt_id": 17}
+        _Handler.responses["/api/sitzungen/offen"] = (200, {"items": [sitzung, None, {}]})
+        _Handler.responses["/api/sitzungen/beanspruchen"] = (200, {"sitzung": sitzung, "auftrag": "Text"})
+        self.assertEqual(c.sitzungen_offen(), [sitzung])
+        self.assertEqual(_Handler.calls[-1]["agent_header"], c.agent)
+        res = c.sitzung_beanspruchen(8, abo="a", geraet="g", schluessel="s")
+        self.assertEqual(res, {"sitzung": sitzung, "auftrag": "Text"})
+        self.assertEqual(_Handler.calls[-1]["body"], {"id": 8, "abo": "a", "geraet": "g",
+                                                       "schluessel": "s", "agent": c.agent})
+        c.sitzung_melden(8, "fertig", pr="https://github.com/x/y/pull/9", protokoll="Tests grün")
+        self.assertEqual(_Handler.calls[-1]["path"], "/api/sitzungen")
+        self.assertEqual(_Handler.calls[-1]["body"], {"id": 8, "zustand": "fertig", "agent": c.agent,
+                                                       "pr": "https://github.com/x/y/pull/9", "protokoll": "Tests grün"})
+
+    def test_sitzung_vergeben_oder_nicht_erreichbar(self):
+        c = self.client()
+        _Handler.responses["/api/sitzungen/beanspruchen"] = (200, {"sitzung": None})
+        self.assertIsNone(c.sitzung_beanspruchen()["sitzung"])
+        self.assertNotIn("id", _Handler.calls[-1]["body"])
+        _Handler.responses["/api/sitzungen/beanspruchen"] = (400, {"error": "vergeben"})
+        self.assertIsNone(c.sitzung_beanspruchen(8)["sitzung"])
+        _Handler.responses["/api/sitzungen"] = (403, {})
+        self.assertIsNone(c.sitzung_melden(8, "fehler", grund="Git"))
+        self.assertEqual(_Handler.calls[-1]["body"]["grund"], "Git")
+
     def test_schritte_with_check_and_old_zander(self):
         """ICM5n: `pruefung` geht mit; lehnt Zander den Stapel ab, gehen die Schritte ohne sie hinaus."""
         c = self.client()

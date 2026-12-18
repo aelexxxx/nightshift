@@ -143,6 +143,26 @@ class ZanderClient:
         if data.get("ziele") or data.get("nordstern"):
             self._post("/api/agents/ziele", data)
 
+    def sitzungen_offen(self) -> list[dict]:
+        """Noch freie Abschnitt-Sitzungen dieses Unterkontos, älteste zuerst."""
+        res = self._get("/api/sitzungen/offen")
+        return [s for s in (res or {}).get("items") or [] if isinstance(s, dict) and s.get("id")]
+
+    def sitzung_beanspruchen(self, id: int | None = None, *, abo: str = "", geraet: str = "",
+                             schluessel: str = "") -> dict:
+        """Atomar übernehmen. Ohne ID wählt Zander die älteste noch freie Sitzung."""
+        body = {"abo": abo, "geraet": geraet, "schluessel": schluessel}
+        if id is not None:
+            body["id"] = int(id)
+        return self._post("/api/sitzungen/beanspruchen", body) or {"sitzung": None}
+
+    def sitzung_melden(self, id: int, zustand: str, *, pr: str | None = None, protokoll: str | None = None,
+                       grund: str | None = None) -> dict | None:
+        """Sitzung aktualisieren. None, wenn Zander die Meldung nicht bestätigt hat."""
+        optional = {"pr": pr, "protokoll": protokoll, "grund": grund}
+        return self._post("/api/sitzungen", {"id": int(id), "zustand": zustand,
+                                             **{k: v for k, v in optional.items() if v is not None}})
+
     def pr_melden(self, *, repo: str, nummer: int, branch: str, titel: str = "", url: str = "",
                   auftrag_id: int | None = None) -> dict:
         """Pull-Request an Zander melden (Checks, Prüfung, Merge-Freigabe übernimmt Zander)."""

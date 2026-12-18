@@ -12,7 +12,7 @@ from pathlib import Path
 from claude_agent_sdk import AgentDefinition, ClaudeAgentOptions, HookMatcher, query
 
 from . import goals as goals_mod
-from . import kimi_cli, pruefung, reporting, rollen, selfopt
+from . import abschnitte, kimi_cli, pruefung, reporting, rollen, selfopt
 from .zander_client import REPORT_NOTE, ZanderClient, load_structured, summary_of, task_result, tasks_block
 from .agents import load_subagents
 from .config import PROMPTS_DIR, REPO_ROOT, Company, Settings, load_company
@@ -63,6 +63,7 @@ def zander_mcp_server(company_slug: str | None = None) -> dict | None:
 
 
 LIMIT_ERRORS = ("rate_limit", "billing_error")
+RUN_LIMIT = "Schritt- oder Budgetlimit erreicht"
 
 
 def hits_limit(message) -> str:
@@ -74,6 +75,8 @@ def hits_limit(message) -> str:
             return f"Limit erreicht ({getattr(info, 'rate_limit_type', None) or 'unbekannt'})"
     elif kind == "AssistantMessage" and getattr(message, "error", None) in LIMIT_ERRORS:
         return f"Modellfehler: {message.error}"
+    elif kind == "ResultMessage" and getattr(message, "subtype", "") in ("error_max_turns", "error_max_budget_usd"):
+        return RUN_LIMIT
     elif kind == "ResultMessage" and getattr(message, "is_error", False):
         text = str(getattr(message, "result", "") or "").lower()
         if getattr(message, "api_error_status", None) == 429 or "limit" in text:
@@ -110,6 +113,7 @@ async def run_agent(prompt: str, options, verbose: bool = True, on_message=None)
                     if verbose:
                         print(f"  → {name}")
         elif kind == "ResultMessage":
+            out["error"] = bool(getattr(message, "is_error", False))
             out["final_text"] = getattr(message, "result", "") or ""
             out["cost_usd"] = float(getattr(message, "total_cost_usd", 0) or 0)
             out["turns"] = int(getattr(message, "num_turns", 0) or 0)
@@ -327,12 +331,30 @@ async def run_night(company_path: Path, settings: Settings,
 
     extra = (f"\nAdditional directive from the owner (do this first): {extra_task}"
              if extra_task else "")
+    abschnitt = None
     if zander and ledger.budget_ok():
-        zander_tasks = zander.claim_tasks(5, modus="sofort" if on_demand else None)
-        extra += tasks_block(zander_tasks)
-    if on_demand and not zander_tasks and not extra_task:
+        # Schon die Abholung beansprucht die verknüpfte Sitzung atomar. Nie mehrere davon reservieren.
+        code_rolle = "code" in ((role or {}).get("werkzeuge") or [])
+        offen = zander.sitzungen_offen() if code_enabled(settings, role) else []
+        zander_tasks = zander.claim_tasks(1 if code_rolle or not role else 5, modus="sofort" if on_demand else None)
+        if zander_tasks and (code_rolle or zander_tasks[0].get("sitzung_id")):
+            abschnitt = abschnitte.aus_auftrag(zander_tasks[0])
+        elif not zander_tasks and offen:
+            abschnitt = abschnitte.abholen(zander, role, settings, offen)
+        if not abschnitt:
+            extra += tasks_block(zander_tasks)
+    if on_demand and not zander_tasks and not extra_task and not abschnitt:
         return {"skipped": f"{company.slug}: no on-demand task waiting."}
-    if code_enabled(settings, role):
+    if abschnitt:
+        extra += abschnitt.prompt()
+        # Das SDK erbt die Prozessumgebung. Auch beim Rückfall den Token ausdrücklich überschreiben.
+        env["GITHUB_TOKEN"] = start_env["GITHUB_TOKEN"] = ""
+        options.disallowed_tools = [
+            "mcp__company__repo_klonen", "mcp__company__branch_pushen", "mcp__company__pull_request_oeffnen",
+            "mcp__zander__auftraege_abholen", "mcp__zander__auftrag_abschliessen",
+            "mcp__zander__abschnitt_beanspruchen", "mcp__zander__sitzung_melden", "mcp__zander__pr_melden",
+        ]
+    elif code_enabled(settings, role):
         extra += CODE_NOTE.format(repos=", ".join(role.get("repos") or []))
     if zander:
         extra += REPORT_NOTE.format(today=stem)
@@ -364,18 +386,18 @@ async def run_night(company_path: Path, settings: Settings,
 
     async def execute() -> dict:
         nonlocal access, reflect_env, transcript
+        if abschnitt:
+            await asyncio.to_thread(abschnitt.vorbereiten, company.path, settings, role)
         if use_kimi_cli:   # Kimi Code CLI mit dem Abo; Zander über MCP, keine In-Process-Werkzeuge der Firma
             access = "kimi-abo"
             result = await kimi_cli.run(prompt, options.system_prompt, cwd=company.path,
                                         zander_mcp=zander_mcp_server(company.slug), env=env,
                                         model=_kimi_modell(role), verbose=verbose, recorder=recorder,
                                         weitere=kimi_cli.firmen_server(company.path))
-            if result["limit"]:
-                raise RuntimeError(f"{result['limit']} (Limit erreicht, Übergabe)")
         else:
             result = await run_agent(prompt, options, verbose, on_message=recorder)
         transcript += result["transcript"]
-        if result["limit"] and settings.fallback_ready:
+        if result["limit"] and result["limit"] != RUN_LIMIT and settings.fallback_ready and not use_kimi_cli:
             # Abo-Limit erreicht: dieselbe Nacht über Kimi fortsetzen
             print(f"[fallback] {result['limit']} → weiter mit {settings.fallback_model} (Kimi)")
             transcript.append(f"[fallback: {result['limit']} → {settings.fallback_model}]")
@@ -386,14 +408,36 @@ async def run_night(company_path: Path, settings: Settings,
             transcript += result["transcript"]
             result["cost_usd"] += first_cost
             access, reflect_env = "kimi", settings.fallback_env()
-        elif result["limit"]:
-            raise RuntimeError(f"{result['limit']}; kein Rückfall eingerichtet (KIMI_API_TOKEN fehlt)")
         return result
 
+    cost_usd = 0.0
     lauf = asyncio.create_task(execute())
     ping = asyncio.create_task(_lebt(zander, run_id, title, lauf, pausiert)) if zander and run_id else None
     try:
         result = await lauf
+        # Auch eine abgelehnte Abgabe hat Modellbudget verbraucht.
+        equivalent = result["cost_usd"]
+        cost_usd = 0.0 if access == "abo" else equivalent
+        ledger.record_cost(cost_usd)
+        if result["limit"]:
+            raise RuntimeError(f"{result['limit']} (Limit erreicht, Übergabe)")
+        if not use_kimi_cli:
+            await waechter.am_ende()
+        if abschnitt:
+            if waechter.halt:
+                zander.sitzung_melden(abschnitt.id, "ruht", grund=waechter.halt[:500])
+            else:
+                if result.get("error"):
+                    raise RuntimeError("Modell hat die Abschnitt-Arbeit abgebrochen")
+                pr = await asyncio.to_thread(abschnitt.liefern, company.path, settings.github_token, result["final_text"])
+                protokoll = result["final_text"].rsplit("PR-BEREIT:", 1)[0].strip()
+                # Die Meldung per ID ist idempotent. Bei verlorener Antwort nur sie wiederholen, nie den Push.
+                for _ in range(2):
+                    if zander.sitzung_melden(abschnitt.id, "fertig", pr=pr, protokoll=protokoll) is not None:
+                        break
+                else:
+                    raise RuntimeError(f"Zander hat die PR-Meldung nicht bestätigt: {pr}")
+                result["final_text"] = f"{pr}\n\n{protokoll}"
     except (Exception, asyncio.CancelledError) as exc:
         if ping:
             ping.cancel()
@@ -411,12 +455,14 @@ async def run_night(company_path: Path, settings: Settings,
             zander.report(run_id=run_id, external_id=external_id,
                           status="uebersprungen" if uebergabe else "fehler", title=title,
                           summary=f"{'Übergeben' if uebergabe else 'Abgebrochen'}: {type(exc).__name__}: {exc}"[:600],
-                          report="\n\n".join(transcript)[-20000:], meta={"company": company.slug},
+                          report="\n\n".join(transcript)[-20000:], meta={"company": company.slug}, cost_usd=cost_usd,
                           struktur={"betrieb": {"zugang": access, **({} if uebergabe else {
                               "fehler": f"{type(exc).__name__}: {exc}"[:300]})}})
             # Am Limit, bei Pause und Neustart: Übergabe statt Fehler, mit Arbeitsstand für den nächsten Lauf
             text = str(exc).lower()
             limit = uebergabe or any(w in text for w in ("limit", "zeitüberschreitung", "übergabe"))
+            if abschnitt:
+                zander.sitzung_melden(abschnitt.id, "ruht" if limit else "fehler", grund=rollen._clean(str(exc), 500))
             for t in zander_tasks:
                 zander.task_done(t["id"], status="abgebrochen" if uebergabe else "fehler",
                                  result=f"Lauf abgebrochen: {type(exc).__name__}: {exc}"[:600],
@@ -431,14 +477,8 @@ async def run_night(company_path: Path, settings: Settings,
 
     if ping:
         ping.cancel()
-    if not use_kimi_cli:
-        await waechter.am_ende()
     halt = waechter.halt   # eine Prüfung ist durchgefallen: der Lauf wartet auf Alex' Antwort
     final_text, num_turns = result["final_text"], result["turns"]
-    # Mit dem Abo ist der Betrag nur ein Gegenwert: er zählt nicht gegen monthly_budget_usd
-    equivalent = result["cost_usd"]
-    cost_usd = 0.0 if access == "abo" else equivalent
-    ledger.record_cost(cost_usd)
 
     # Raw transcript for debugging
     raw_dir = company.journal / "raw"
@@ -501,7 +541,7 @@ async def run_night(company_path: Path, settings: Settings,
                 zander.task_done(t["id"], status="abgebrochen", result=f"Angehalten: {halt}"[:600], run_id=run_id,
                                  uebergabe=True)
                 continue
-            done = (final_text or "")[:4000] if on_demand else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
+            done = (final_text or "")[:4000] if on_demand or abschnitt else "Im Nachtlauf bearbeitet, Ergebnis im Bericht."
             zander.task_done(t["id"], result=task_result(t, struktur, done), run_id=run_id)
         named = list(struktur.get("artefakte") or [])
         seen = {str(a.get("pfad") or "").lstrip("/") for a in named if isinstance(a, dict)}
