@@ -265,6 +265,30 @@ instructions; Nightshift executes them:
 
 Code: `nightshift/rollen.py`, tests: `python -m unittest tests.test_rollen`.
 
+### Abschnitt-Aufträge aus Zander (N3)
+
+Eine aktive Rolle braucht die Werkzeuggruppe `code`, das freigegebene Projekt-Repo und einen konfigurierten
+`GITHUB_TOKEN`. Der Daemon schaut bei freier Rolle jede Minute nach Sofortaufträgen und offenen Sitzungen.
+Erst nach Prüfung von Pause, Tages- und Monatsbudget übernimmt der Lauf Arbeit.
+
+1. Eine Code-Rolle holt pro Lauf einen Auftrag. Bei einem Abschnitt hat Zander die Sitzung bereits reserviert.
+   Die Felder des Auftrags haben Vorrang vor den Angaben im Text vor der Materialgrenze.
+2. Ohne Auftrag beansprucht Nightshift höchstens eine offene Sitzung. War jemand schneller, läuft der Nachtlauf
+   wie gewohnt weiter. Ein leerer Sofortlauf endet vor dem Modellaufruf.
+3. Nightshift klont das Repo je Sitzung unter `<Firma>/.abschnitte/<Sitzungs-ID>` und legt den vorgegebenen
+   `agent/…`-Branch vom genannten Basisbranch an. Bei einer Fortsetzung bleibt der lokale Arbeitsstand erhalten.
+4. Das Modell bearbeitet die Agentenaufgaben, testet und committet lokal. Die letzten beiden Zeilen seines Berichts
+   sind `PR-TEXT: <Änderungen und Tests für GitHub>` und `PR-BEREIT: <Titel>`. Der übrige Bericht bleibt intern.
+5. Nightshift prüft Repo, Branch, Commit und sauberen Arbeitsstand, pusht den genannten Branch und öffnet den PR.
+   Die bestätigte Meldung `sitzung_melden` mit `fertig` und der PR-Adresse geht dem Auftragsabschluss voraus.
+   Zander übernimmt die Prüfung und die Freigabe „Mergen“.
+6. Bei Fehlern meldet Nightshift `fehler` mit Grund, bei Limit oder Unterbrechung `ruht`. Verknüpfte Aufträge
+   werden mit `uebergabe` zur Fortsetzung zurückgegeben. Für direkt beanspruchte Sitzungen ohne eigenen Auftrag
+   gibt es keine automatische Wiederaufnahme über die Auftragswarteschlange.
+
+Tests ohne externe Dienste laufen mit `python -m unittest discover -s tests`. Der Ablauf in
+`tests/test_abschnitte.py` verwendet lokale Git-Repos und Attrappen für Zander, Modell und GitHub.
+
 ## Running on a server (Docker / Coolify)
 
 The repo ships a `Dockerfile`: Python 3.12, git, Node.js, a non-root user (the Agent SDK refuses
