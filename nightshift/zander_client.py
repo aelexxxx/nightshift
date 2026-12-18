@@ -24,9 +24,23 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import quote
 
 TIMEOUT = 15
+UPLOAD_TIMEOUT = 180
+UPLOAD_CHUNK = 1024 * 1024
 _SLUG_PART = re.compile(r"[^a-z0-9_-]+")
+
+
+class _DateiStream:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __iter__(self):
+        with self.path.open("rb") as handle:
+            while chunk := handle.read(UPLOAD_CHUNK):
+                yield chunk
 
 
 def _slug_part(text: str) -> str:
@@ -138,6 +152,44 @@ class ZanderClient:
             return {}
         return self._post("/api/agents/artefakte", {"run_id": run_id, "dateien": files[:15]}) or {}
 
+    def artefakt_hochladen(self, pfad, *, artefakt_pfad: str = "", titel: str = "",
+                           zusammenfassung: str = "", run_id: int | None = None) -> dict:
+        """Streamt eine große Datei und verknüpft ihre datei_id als Artefakt desselben Agenten."""
+        path = Path(pfad).resolve(strict=True)
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError("Nur nicht leere reguläre Dateien können hochgeladen werden")
+        relative = str(artefakt_pfad or path.name).strip()
+        if (not relative or relative.startswith(("/", "\\")) or "\\" in relative or PureWindowsPath(relative).drive
+                or any(part == ".." for part in PurePosixPath(relative).parts)):
+            raise ValueError("artefakt_pfad muss ein relativer Pfad ohne '..' und Backslash sein")
+        upload_path = f"/api/upload/{quote(path.name, safe='')}"
+        request = urllib.request.Request(
+            self.url + upload_path, data=_DateiStream(path), method="PUT",
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/octet-stream",
+                     "Content-Length": str(path.stat().st_size), "Accept": "application/json",
+                     "X-Zander-Agent": self.agent, "User-Agent": "nightshift-zander/1.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=UPLOAD_TIMEOUT) as response:  # noqa: S310 – eigene Zander-URL
+                upload = json.loads(response.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8")).get("error", "")
+            except Exception:  # noqa: BLE001 – Fehlerantwort kann leer oder kein JSON sein
+                detail = ""
+            raise RuntimeError(f"Zander-Upload: HTTP {exc.code} {detail}".rstrip()) from exc
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            raise RuntimeError(f"Zander-Upload nicht erreichbar: {exc}") from exc
+        datei_id = upload.get("datei_id")
+        if isinstance(datei_id, bool) or not isinstance(datei_id, int) or datei_id < 1:
+            raise RuntimeError("Zander-Upload hat keine gültige datei_id geliefert")
+        linked = self._post("/api/agents/artefakte/verknuepfen", {
+            "datei_id": datei_id, "pfad": relative, "titel": titel[:250],
+            "zusammenfassung": zusammenfassung[:2000], "run_id": run_id})
+        if linked is None:
+            raise RuntimeError("Die hochgeladene Datei konnte nicht als Artefakt verknüpft werden")
+        return {"datei_id": datei_id, "source_id": upload.get("source_id"),
+                "duplicate": bool(upload.get("duplicate")), "artefakt": linked}
+
     def ziele(self, data: dict) -> None:
         """Ziele aus goals.yaml vorschlagen (Zander macht daraus eine Freigabe für Alex)."""
         if data.get("ziele") or data.get("nordstern"):
@@ -232,6 +284,22 @@ class ZanderClient:
         if uebergabe:
             body["uebergabe"] = True
         self._post(f"/api/agents/tasks/{int(task_id)}/done", body)
+
+
+def video_ergebnis_hochladen(client: ZanderClient, ergebnis: dict, arbeitsordner, *, run_id: int | None = None) -> list[dict]:
+    """MP4 und JPEG eines Renderergebnisses als getrennte Artefakte derselben Firma ablegen."""
+    root = Path(arbeitsordner).resolve(strict=True)
+    uploads = []
+    for key, titel in (("video", "Gerendertes Reel"), ("vorschaubild", "Reel-Vorschaubild")):
+        path = Path(ergebnis[key]).resolve(strict=True)
+        try:
+            relative = str(path.relative_to(root))
+        except ValueError as exc:
+            raise ValueError("Renderergebnis liegt außerhalb des Firmen-Arbeitsordners") from exc
+        uploads.append(client.artefakt_hochladen(
+            path, artefakt_pfad=relative, titel=titel,
+            zusammenfassung=f"Deterministisch aus schnittplan/v1 erzeugt ({key}).", run_id=run_id))
+    return uploads
 
 
 STRUCTURED_KEYS = ("ergebnisse", "fragen_an_alex", "aufgaben_fuer_alex", "artefakte", "kennzahlen", "betrieb")
