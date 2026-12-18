@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -130,6 +131,16 @@ class RenderUnitTest(unittest.TestCase):
             video_render.schnittplan_pruefen(plan)
         self.assertEqual(video_render.MAX_AUSGABE_BYTES, 150 * 1024 * 1024)
         self.assertEqual(video_render.RENDER_TIMEOUT_S, 600)
+    def test_timeout_und_dateigroesse_werden_hart_durchgesetzt(self):
+        with self.assertRaisesRegex(video_render.RenderFehler, "Zeitlimit"):
+            video_render._prozess([sys.executable, "-c", "import time; time.sleep(5)"], 0.05)
+        path = self.root / "zu-gross.mp4"
+        path.write_bytes(b"123")
+        plan = video_render.schnittplan_pruefen(gueltiger_plan())
+        with mock.patch.object(video_render, "MAX_AUSGABE_BYTES", 2):
+            with self.assertRaisesRegex(video_render.RenderFehler, "150 MB"):
+                video_render._pruefe_ausgabe(path, plan, 3.0)
+        self.assertFalse(path.exists())
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe nicht vorhanden")
