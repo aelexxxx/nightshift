@@ -5,9 +5,11 @@ Run:  python -m unittest tests.test_zander
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,6 +23,31 @@ from nightshift.zander_client import ZanderClient, summary_of, task_result, task
 class _Handler(BaseHTTPRequestHandler):
     calls: list = []
     responses: dict = {}
+    uploads: list = []
+
+    def do_PUT(self):  # noqa: N802 – Name von BaseHTTPRequestHandler
+        length = int(self.headers.get("Content-Length") or 0)
+        remaining, chunks, digest = length, [], hashlib.sha256()
+        while remaining:
+            chunk = self.rfile.read(min(256 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(len(chunk))
+            digest.update(chunk)
+            remaining -= len(chunk)
+        type(self).uploads.append({"path": self.path, "bytes": length - remaining, "chunks": chunks,
+                                   "sha256": digest.hexdigest(), "content_length": self.headers.get("Content-Length"),
+                                   "transfer_encoding": self.headers.get("Transfer-Encoding"),
+                                   "agent_header": self.headers.get("X-Zander-Agent"),
+                                   "auth": self.headers.get("Authorization")})
+        status, payload = type(self).responses.get(self.path, (200, {"datei_id": 77, "source_id": 33,
+                                                                         "duplicate": False}))
+        data = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):  # noqa: N802 – Name von BaseHTTPRequestHandler
         length = int(self.headers.get("Content-Length") or 0)
@@ -65,6 +92,7 @@ class ZanderClientTest(unittest.TestCase):
     def setUp(self):
         _Handler.calls = []
         _Handler.responses = {}
+        _Handler.uploads = []
         self._env = {k: os.environ.get(k) for k in ("ZANDER_URL", "ZANDER_TOKEN", "ZANDER_AGENT")}
 
     def tearDown(self):
@@ -118,6 +146,45 @@ class ZanderClientTest(unittest.TestCase):
         self.assertEqual(body["grade"], 8.0)
         c.task_done(3, result="erledigt", run_id=7)
         self.assertEqual(_Handler.calls[-1]["path"], "/api/agents/tasks/3/done")
+
+    def test_streaming_upload_ueber_5_mb_und_artefakt_verknuepfung(self):
+        c = self.client()
+        _Handler.responses["/api/agents/artefakte/verknuepfen"] = (200, {"datei_id": 77, "fassungen": 1})
+        with tempfile.TemporaryDirectory(prefix="nightshift-upload-") as tmp:
+            path = Path(tmp) / "clip groß.mp4"
+            payload = bytes(range(256)) * (25 * 1024)  # 6,25 MiB, ohne Base64 im RAM des Clients
+            path.write_bytes(payload)
+            out = c.artefakt_hochladen(path, artefakt_pfad="workspace/video/clip.mp4", titel="Reel",
+                                       zusammenfassung="Mit Untertiteln", run_id=9)
+        self.assertEqual(out["datei_id"], 77)
+        self.assertEqual(out["source_id"], 33)
+        self.assertEqual(out["artefakt"], {"datei_id": 77, "fassungen": 1})
+        upload = _Handler.uploads[0]
+        self.assertEqual(upload["path"], "/api/upload/clip%20gro%C3%9F.mp4")
+        self.assertEqual(upload["bytes"], 6 * 1024 * 1024 + 256 * 1024)
+        self.assertEqual(upload["content_length"], str(len(payload)))
+        self.assertIsNone(upload["transfer_encoding"])
+        self.assertEqual(upload["agent_header"], "nightshift/meine-firma")
+        self.assertEqual(upload["auth"], "Bearer " + "t" * 40)
+        self.assertEqual(upload["sha256"], hashlib.sha256(payload).hexdigest())
+        self.assertGreater(len(upload["chunks"]), 1)
+        link = _Handler.calls[-1]
+        self.assertEqual(link["path"], "/api/agents/artefakte/verknuepfen")
+        self.assertEqual(link["body"], {"agent": "nightshift/meine-firma", "datei_id": 77,
+                                       "pfad": "workspace/video/clip.mp4", "titel": "Reel",
+                                       "zusammenfassung": "Mit Untertiteln", "run_id": 9})
+
+    def test_upload_fehler_und_unsicherer_artefaktpfad_sind_nicht_erfolgreich(self):
+        c = self.client()
+        with tempfile.TemporaryDirectory(prefix="nightshift-upload-") as tmp:
+            path = Path(tmp) / "clip.mp4"
+            path.write_bytes(b"x" * 32)
+            with self.assertRaisesRegex(ValueError, "relativer Pfad"):
+                c.artefakt_hochladen(path, artefakt_pfad="../fremd.mp4")
+            _Handler.responses["/api/upload/clip.mp4"] = (413, {"error": "zu groß"})
+            with self.assertRaisesRegex(RuntimeError, "HTTP 413"):
+                c.artefakt_hochladen(path)
+        self.assertEqual(_Handler.calls, [])
 
     def test_abschnitt_sitzung_als_unterkonto(self):
         c = self.client()
