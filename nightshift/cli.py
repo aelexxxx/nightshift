@@ -7,6 +7,8 @@
   nightshift status <slug>                             ledger/budget detail
   nightshift pause <slug> | resume <slug>              kill switch
   nightshift doctor                                    check config & prerequisites
+  nightshift video-analyse <datei> [--proxy]            ffprobe, Szenen, Lautheit und Takt
+  nightshift video-render <plan.json> [--upload]        schnittplan/v1 zu MP4, ASS und JPEG
 """
 
 from __future__ import annotations
@@ -171,6 +173,39 @@ def cmd_doctor(_args) -> int:
     return 0 if ok else 1
 
 
+def cmd_video_analyse(args) -> int:
+    from .video_analyse import analysiere_video
+    try:
+        result = analysiere_video(Path(args.datei).resolve(), mit_proxy=args.proxy)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Videoanalyse fehlgeschlagen: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_video_render(args) -> int:
+    from .video_render import rendere_schnittplan
+    from .zander_client import ZanderClient, video_ergebnis_hochladen
+    try:
+        if not 1 <= args.timeout <= 600:
+            raise ValueError("timeout muss zwischen 1 und 600 Sekunden liegen")
+        plan = Path(args.plan).resolve()
+        root = Path(args.arbeitsordner).resolve() if args.arbeitsordner else plan.parent
+        result = rendere_schnittplan(plan, arbeitsordner=root, ausgabe_pfad=args.ausgabe, timeout_s=args.timeout)
+        if args.upload:
+            client = ZanderClient.from_env(args.firma or None)
+            if client is None:
+                raise RuntimeError("Für --upload werden ZANDER_URL und ZANDER_TOKEN benötigt")
+            result["uploads"] = video_ergebnis_hochladen(
+                client, result, root, run_id=int(args.run_id) or None)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Video-Render fehlgeschlagen: {exc}", file=sys.stderr)
+        return 1
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="nightshift",
                                 description="Self-hosted autonomous company operator.")
@@ -214,6 +249,21 @@ def main() -> None:
 
     s = sub.add_parser("doctor", help="check configuration")
     s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("video-analyse", help="analyze video metadata, scenes, loudness and tempo")
+    s.add_argument("datei")
+    s.add_argument("--proxy", action="store_true", help="create a 480p MP4 proxy (max. 12 MB)")
+    s.set_defaults(func=cmd_video_analyse)
+
+    s = sub.add_parser("video-render", help="render a schnittplan/v1 JSON to MP4, ASS and JPEG")
+    s.add_argument("plan")
+    s.add_argument("--arbeitsordner", default="", help="company folder containing plan and all sources")
+    s.add_argument("--ausgabe", default=None, help="output MP4 inside the company folder")
+    s.add_argument("--timeout", type=int, default=600, help="hard timeout in seconds (max. 600)")
+    s.add_argument("--upload", action="store_true", help="stream MP4 and JPEG to Zander artifacts")
+    s.add_argument("--firma", default="", help="company slug for the Zander sub-account")
+    s.add_argument("--run-id", type=int, default=0, help="optional Zander run id")
+    s.set_defaults(func=cmd_video_render)
 
     args = p.parse_args()
     sys.exit(args.func(args))

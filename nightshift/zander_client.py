@@ -286,6 +286,22 @@ class ZanderClient:
         self._post(f"/api/agents/tasks/{int(task_id)}/done", body)
 
 
+def video_ergebnis_hochladen(client: ZanderClient, ergebnis: dict, arbeitsordner, *, run_id: int | None = None) -> list[dict]:
+    """MP4 und JPEG eines Renderergebnisses als getrennte Artefakte derselben Firma ablegen."""
+    root = Path(arbeitsordner).resolve(strict=True)
+    uploads = []
+    for key, titel in (("video", "Gerendertes Reel"), ("vorschaubild", "Reel-Vorschaubild")):
+        path = Path(ergebnis[key]).resolve(strict=True)
+        try:
+            relative = str(path.relative_to(root))
+        except ValueError as exc:
+            raise ValueError("Renderergebnis liegt außerhalb des Firmen-Arbeitsordners") from exc
+        uploads.append(client.artefakt_hochladen(
+            path, artefakt_pfad=relative, titel=titel,
+            zusammenfassung=f"Deterministisch aus schnittplan/v1 erzeugt ({key}).", run_id=run_id))
+    return uploads
+
+
 STRUCTURED_KEYS = ("ergebnisse", "fragen_an_alex", "aufgaben_fuer_alex", "artefakte", "kennzahlen", "betrieb")
 LOCAL_KEYS = ("entscheidungen",)   # bleibt in Nightshift: Antworten auf eigene Fragen (Auftrag mit art = "frage")
 # Kategorien einer Frage oder Aufgabe (Zander: docs/GRUNDFORM.md §11). Alex betreffen die ersten fünf.
