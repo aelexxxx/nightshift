@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 import subprocess
 from pathlib import Path
@@ -28,12 +29,47 @@ def _clean(text: str, token: str) -> str:
 
 
 def _run(args: list[str], cwd: Path, token: str) -> tuple[int, str]:
+    env = {"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/local/bin:/usr/bin:/bin"}
+    # Keine Zugangsdaten in der Remote-URL, der Argumentliste oder der lokalen Git-Konfiguration.
+    auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    if token:
+        env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+                   GIT_CONFIG_VALUE_0=f"Authorization: Basic {auth}")
     try:
-        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, timeout=TIMEOUT,
-                           env={"GIT_TERMINAL_PROMPT": "0", "PATH": "/usr/local/bin:/usr/bin:/bin"})
+        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, timeout=TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         return 1, "Zeitüberschreitung"
-    return p.returncode, _clean((p.stdout or "") + (p.stderr or ""), token)[-3000:]
+    return p.returncode, _clean(_clean((p.stdout or "") + (p.stderr or ""), token), auth)[-3000:]
+
+
+def repo_url(repo: str) -> str:
+    return f"https://github.com/{repo}.git"
+
+
+def push(repo: str, branch: str, dest: Path, token: str) -> tuple[int, str]:
+    if not BRANCH.fullmatch(branch):
+        return 1, "Branch must be agent/<name>."
+    ref = f"refs/heads/{branch}"
+    return _run(["git", "push", repo_url(repo), f"{ref}:{ref}"], dest, token)
+
+
+def open_pr(token: str, repo: str, branch: str, title: str, body: str, base: str = "") -> dict:
+    if not BRANCH.fullmatch(branch):
+        raise ValueError("Branch must be agent/<name>.")
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        if not base:
+            info = requests.get(f"{API}/repos/{repo}", headers=headers, timeout=30).json()
+            base = info.get("default_branch") or "main"
+        r = requests.post(f"{API}/repos/{repo}/pulls", headers=headers, timeout=30, json={
+            "title": title[:250], "head": branch, "base": base,
+            "body": body[:60000] + "\n\n_Geöffnet von einem Agenten über Zander._"})
+        if r.status_code >= 300:
+            raise RuntimeError(f"GitHub API {r.status_code}")
+        return r.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise RuntimeError(f"GitHub request failed: {type(exc).__name__}") from None
 
 
 def build_code_tools(settings: Settings, company: Company, role: dict, zander) -> list:
@@ -47,9 +83,6 @@ def build_code_tools(settings: Settings, company: Company, role: dict, zander) -
         repo = str(repo or "").strip()
         return repo if repo in allowed else None
 
-    def auth_url(repo: str) -> str:
-        return f"https://x-access-token:{token}@github.com/{repo}.git"
-
     @tool("repo_klonen", "Clone (or update) an allowed repo into workspace/repos/<name> and check out its default "
                          f"branch. Allowed repos: {', '.join(allowed) or 'none'}. Work there with Bash and git.",
           {"repo": str})
@@ -60,13 +93,10 @@ def build_code_tools(settings: Settings, company: Company, role: dict, zander) -
         dest = base_dir / repo.split("/", 1)[1]
         base_dir.mkdir(parents=True, exist_ok=True)
         if (dest / ".git").exists():
-            code, out = await asyncio.to_thread(_run, ["git", "fetch", auth_url(repo)], dest, token)
+            code, out = await asyncio.to_thread(_run, ["git", "fetch", repo_url(repo)], dest, token)
             msg = "Updated (fetched). Check out the default branch and pull before branching."
         else:
-            code, out = await asyncio.to_thread(_run, ["git", "clone", auth_url(repo), str(dest)], base_dir, token)
-            if code == 0:   # Token nicht im Repo lassen
-                await asyncio.to_thread(_run, ["git", "remote", "set-url", "origin", f"https://github.com/{repo}.git"],
-                                        dest, token)
+            code, out = await asyncio.to_thread(_run, ["git", "clone", repo_url(repo), str(dest)], base_dir, token)
             msg = "Cloned."
         return ok(f"{msg} Path: {dest.relative_to(company.path)}\n{out}") if code == 0 else err(out)
 
@@ -83,7 +113,7 @@ def build_code_tools(settings: Settings, company: Company, role: dict, zander) -
         dest = base_dir / repo.split("/", 1)[1]
         if not (dest / ".git").exists():
             return err("Clone the repo first with repo_klonen.")
-        code, out = await asyncio.to_thread(_run, ["git", "push", auth_url(repo), f"{branch}:{branch}"], dest, token)
+        code, out = await asyncio.to_thread(push, repo, branch, dest, token)
         return ok(f"Pushed {branch}.\n{out}") if code == 0 else err(out)
 
     @tool("pull_request_oeffnen", "Open a pull request from an agent/<name> branch into the default branch and report "
@@ -96,19 +126,11 @@ def build_code_tools(settings: Settings, company: Company, role: dict, zander) -
         branch = str(args.get("branch") or "")
         if not repo or not BRANCH.match(branch):
             return err("Repo not allowed or branch not agent/<name>.")
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-                   "X-GitHub-Api-Version": "2022-11-28"}
         try:
-            info = requests.get(f"{API}/repos/{repo}", headers=headers, timeout=30).json()
-            r = requests.post(f"{API}/repos/{repo}/pulls", headers=headers, timeout=30, json={
-                "title": str(args.get("titel") or branch)[:250], "head": branch,
-                "base": info.get("default_branch") or "main",
-                "body": str(args.get("beschreibung") or "")[:60000] + "\n\n_Geöffnet von einem Agenten über Zander._"})
-        except Exception as e:  # noqa: BLE001
-            return err(_clean(f"GitHub request failed: {e}", token))
-        if r.status_code >= 300:
-            return err(_clean(f"GitHub API {r.status_code}: {r.text[:400]}", token))
-        pr = r.json()
+            pr = await asyncio.to_thread(open_pr, token, repo, branch, str(args.get("titel") or branch),
+                                         str(args.get("beschreibung") or ""))
+        except (RuntimeError, ValueError) as exc:
+            return err(str(exc))
         if zander:
             zander.pr_melden(repo=repo, nummer=int(pr["number"]), branch=branch, titel=pr.get("title") or "",
                              url=pr.get("html_url") or "", auftrag_id=args.get("auftrag_id") or None)
