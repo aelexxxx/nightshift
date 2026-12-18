@@ -265,6 +265,32 @@ instructions; Nightshift executes them:
 
 Code: `nightshift/rollen.py`, tests: `python -m unittest tests.test_rollen`.
 
+### Videoanalyse und deterministischer Schnitt (F6)
+
+Der Nightshift-Container enthält `ffmpeg`/`ffprobe` und DejaVu-Schriften für libass. Die Python-Abhängigkeiten
+`scenedetect[opencv-headless]`, `pysubs2` und `numpy` liefern Szenen-, ASS- und PCM-Analyse; Remotion ist dafür nicht nötig.
+Auf dem Mac müssen `ffmpeg` und `ffprobe` im `PATH` liegen.
+
+```bash
+nightshift video-analyse companies/<slug>/workspace/material/reel.mp4 --proxy
+nightshift video-render companies/<slug>/workspace/schnittplan.json \
+  --arbeitsordner companies/<slug>
+nightshift video-render companies/<slug>/workspace/schnittplan.json \
+  --arbeitsordner companies/<slug> --upload --firma <slug> --run-id 123
+```
+
+Alle Quellpfade im `schnittplan/v1` sind relativ zum Firmenordner und werden nach Auflösung von Symlinks erneut gegen
+diese Wurzel geprüft. Der Renderer erzeugt MP4 (H.264/yuv420p, AAC 48 kHz, `faststart`), ASS und JPEG; höchstens 180 s,
+150 MB und 600 s Laufzeit. Pro Firmenordner gilt ein exklusives Render-Lock. Linux nutzt `nice -n 10` und zwei Threads;
+macOS wählt verfügbares `h264_videotoolbox` und fällt bei Encoderfehlern auf `libx264` zurück. `transkribieren=true`
+nutzt optional das Paket `faster-whisper` (Modell über `NIGHTSHIFT_WHISPER_MODEL`, Vorgabe `small`); vorgegebene
+`woerter[]` brauchen kein Sprachmodell.
+
+Eine Rolle mit der Werkzeuggruppe `video` erhält die Firmenwerkzeuge `video_analyse` und `video_render`. Beide akzeptieren
+nur Dateien innerhalb ihres Firmenordners. `--upload` beziehungsweise `upload=true` streamt MP4 und JPEG über
+`PUT /api/upload/{name}` und verknüpft sie über `POST /api/agents/artefakte/verknuepfen`; Zanders Token muss dafür die
+Scopes `ingest` und `agent` besitzen. Es findet kein externer Upload ohne diese ausdrückliche Option statt.
+
 ### Abschnitt-Aufträge aus Zander (N3)
 
 Eine aktive Rolle braucht die Werkzeuggruppe `code`, das freigegebene Projekt-Repo und einen konfigurierten

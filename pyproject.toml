@@ -10,6 +10,9 @@ dependencies = [
     "requests>=2.31.0",
     "python-dotenv>=1.0.0",
     "pyyaml>=6.0",
+    "numpy>=1.26,<3",
+    "pysubs2>=1.7,<2",
+    "scenedetect[opencv-headless]>=0.6.4,<0.7",
 ]
 
 [project.scripts]
