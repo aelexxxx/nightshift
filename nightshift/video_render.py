@@ -482,7 +482,8 @@ def _transkribiere_lokal(pfad: Path) -> list[dict]:
 
 @contextmanager
 def _render_lock(root: Path):
-    handle = (root / ".video-render.lock").open("a+b")
+    fd = os.open(root / ".video-render.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    handle = os.fdopen(fd, "a+b")
     try:
         try:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -502,16 +503,23 @@ def rendere_schnittplan(plan_pfad: str | Path, *, arbeitsordner: str | Path | No
     root = Path(arbeitsordner).resolve() if arbeitsordner else plan_path.parent
     plan, quellen = lade_schnittplan(plan_path, root)
     total = sum(float(c["dauer_s"]) for c in plan["clips"])
-    ziel = Path(ausgabe_pfad).resolve() if ausgabe_pfad else plan_path.with_suffix(".mp4")
+    ziel = Path(ausgabe_pfad) if ausgabe_pfad else plan_path.with_suffix(".mp4")
+    ziel = ziel.parent.resolve() / ziel.name
     try:
         ziel.relative_to(root)
     except ValueError as exc:
         raise SchemaFehler([{"pfad": "ausgabe", "fehler": "Ausgabe liegt außerhalb des Arbeitsordners"}]) from exc
-    if ziel in quellen.values():
+    ausgaben = [ziel, ziel.with_suffix(".jpg"), ziel.with_suffix(".ass")]
+    if ziel.suffix.lower() != ".mp4" or any(p.is_symlink() for p in ausgaben):
+        raise SchemaFehler([{"pfad": "ausgabe", "fehler": "MP4 und Begleitdateien ohne Symlinks erforderlich"}])
+    if any(p == plan_path or p in quellen.values() for p in ausgaben):
         raise SchemaFehler([{"pfad": "ausgabe", "fehler": "Ausgabe darf keine Quelldatei ersetzen"}])
     ziel.parent.mkdir(parents=True, exist_ok=True)
     with _render_lock(root), tempfile.TemporaryDirectory(prefix=".video-render-", dir=root) as tmp:
         tmp_path = Path(tmp)
+        # Externe Programme schreiben nur in das private Verzeichnis. Erst geprüfte Dateien ersetzen Ziele.
+        endziel = ziel
+        ziel = tmp_path / "render.mp4"
         from .video_analyse import ffprobe_metadaten
         for clip in plan["clips"]:
             source_duration = ffprobe_metadaten(quellen[clip["quelle_datei"]])["format"]["dauer_s"]
@@ -555,6 +563,10 @@ def rendere_schnittplan(plan_pfad: str | Path, *, arbeitsordner: str | Path | No
         _prozess(preview_cmd, deadline - time.monotonic())
         if not preview.is_file() or preview.read_bytes()[:2] != b"\xff\xd8":
             raise RenderFehler("Das JPEG-Vorschaubild wurde nicht erzeugt")
+        preview = preview.replace(endziel.with_suffix(".jpg"))
+        if ass:
+            ass = ass.replace(endziel.with_suffix(".ass"))
+        ziel = ziel.replace(endziel)
         return {"video": str(ziel), "vorschaubild": str(preview), "ass": str(ass) if ass else None,
                 "dauer_s": total, "bytes": ziel.stat().st_size, "encoder": encoder,
                 "render_s": round(time.monotonic() - started, 3), "prozess_s": round(prozess["prozess_s"], 3),

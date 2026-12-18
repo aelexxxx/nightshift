@@ -34,6 +34,12 @@ class VideoAnalyseTest(unittest.TestCase):
         if hasattr(cls, "_tmp"):
             cls._tmp.cleanup()
 
+    def test_proxy_folgt_keinem_symlink(self):
+        link = self.root / "proxy-link.mp4"
+        link.symlink_to(self.video)
+        with self.assertRaisesRegex(video_analyse.AnalyseFehler, "Symlink"):
+            video_analyse.extrahiere_proxy(self.video, link)
+
     def test_echte_analyse_liefert_metadaten_szenen_lautheit_und_proxy(self):
         proxy = self.root / "proxy.mp4"
         out = video_analyse.analysiere_video(self.video, mit_proxy=True, proxy_pfad=proxy)

@@ -172,18 +172,23 @@ def extrahiere_proxy(pfad: str | Path, ziel: str | Path | None = None, *, timeou
         target = Path(name)
     else:
         target = Path(ziel)
+    if target.is_symlink() or target.resolve() == source.resolve():
+        raise AnalyseFehler("Proxy darf weder Symlink noch Quelldatei sein")
     target.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=target.parent, suffix=".mp4")
+    os.close(fd)
+    temp = Path(name)
     args = [_binary("ffmpeg"), "-y", "-v", "error", "-i", str(source), "-t", str(MAX_ANALYSE_S),
             "-map", "0:v:0", "-map", "0:a:0?", "-vf", f"scale=-2:{PROXY_HOEHE}:force_original_aspect_ratio=decrease,fps=15",
             "-threads", "2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(target)]
+            "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(temp)]
     try:
         _run(args, timeout=timeout_s)
-        if not target.is_file() or target.stat().st_size == 0 or target.stat().st_size > MAX_PROXY_BYTES:
+        if not temp.is_file() or not 0 < temp.stat().st_size <= MAX_PROXY_BYTES:
             raise AnalyseFehler("Der 480p-Proxy ist leer oder größer als 12 MB")
-    except Exception:
-        target.unlink(missing_ok=True)
-        raise
+        temp.replace(target)
+    finally:
+        temp.unlink(missing_ok=True)
     return target
 
 

@@ -77,6 +77,24 @@ class RenderUnitTest(unittest.TestCase):
             video_render.quelldateien_pruefen(plan, self.root)
         outside.unlink()
 
+    def test_ausgaben_folgen_keinen_symlinks(self):
+        plan = self.root / "plan.json"
+        plan.write_text(json.dumps(gueltiger_plan()))
+        material = self.root / "material"
+        material.mkdir()
+        for name in ("hook.mp4", "kern.mp4", "cta.mp4", "sprache.wav", "musik.wav"):
+            (material / name).touch()
+        with tempfile.TemporaryDirectory() as ausserhalb:
+            fremd = Path(ausserhalb) / "privat"
+            fremd.write_bytes(b"privat")
+            for suffix in (".mp4", ".jpg", ".ass"):
+                link = plan.with_suffix(suffix)
+                link.symlink_to(fremd)
+                with self.assertRaisesRegex(video_render.SchemaFehler, "Symlink"):
+                    video_render.rendere_schnittplan(plan)
+                self.assertEqual(fremd.read_bytes(), b"privat")
+                link.unlink()
+
     def test_ass_hat_safe_zone_zeilenumbruch_und_wort_hervorhebung(self):
         plan = video_render.schnittplan_pruefen(gueltiger_plan())
         path = self.root / "untertitel.ass"
