@@ -114,9 +114,8 @@ def aus_auftrag(task: dict) -> Abschnitt | None:
                      task.get("basis") or (branch and branch[2]) or "main", text, task.get("id"))
 
 
-def abholen(zander: ZanderClient, role: dict, settings) -> Abschnitt | None:
+def abholen(zander: ZanderClient, role: dict, settings, offen: list[dict]) -> Abschnitt | None:
     """Eine atomare Übernahme. Zander ergänzt fehlende Geräte- und Abo-Angaben aus der Empfehlung."""
-    offen = zander.sitzungen_offen()
     kandidat = next((s for s in offen if s.get("repo") in role["repos"]), None)
     if not kandidat:
         return None

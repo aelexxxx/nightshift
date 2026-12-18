@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from . import abnahme, reporting, rollen
 from .config import COMPANIES_DIR, TEMPLATE_DIR, Settings, list_companies, load_company
 from .engine import run_night
+from .tools import code_enabled
 from .zander_client import ZanderClient
 
 STAGGER_MIN = 20
@@ -35,13 +36,20 @@ def _target_time(settings: Settings, index: int, day: date, at: str | None = Non
             + timedelta(minutes=STAGGER_MIN * index))
 
 
-def sofort_faellig(path) -> bool:
-    """Wartet in Zander ein Auftrag mit Modus „sofort“ für diese Firma? (Herzschlag; hält sie zugleich lebendig)"""
+def sofort_faellig(path, settings: Settings) -> bool:
+    """Der freie Arbeiter schaut nur nach. Erst der Lauf beansprucht nach Prüfung aller Budgets."""
     client = ZanderClient.from_env(path.name)
     if client is None or (path / "PAUSED").exists():
         return False
     beat = client.heartbeat("bereit")
-    return bool(beat.get("sofort_auftraege")) and not beat.get("paused")
+    if beat.get("paused"):
+        return False
+    if beat.get("sofort_auftraege"):
+        return True
+    if not settings.github_configured:
+        return False
+    role = client.rolle()
+    return bool(code_enabled(settings, role) and role.get("aktiv") is not False and client.sitzungen_offen())
 
 
 async def _run(path, settings: Settings, modus: str) -> None:
@@ -119,7 +127,7 @@ async def daemon(settings: Settings) -> None:
         if main and time.monotonic() - sofort_at >= SOFORT_SECONDS:
             sofort_at = time.monotonic()
             for path in list_companies():
-                if sofort_faellig(path):
+                if sofort_faellig(path, settings):
                     await _run(path, settings, "auftrag")
         # Forget yesterday's completions
         today = date.today().isoformat()

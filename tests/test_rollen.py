@@ -85,6 +85,9 @@ class FakeZander:
     def rolle(self):
         return self.role
 
+    def sitzungen_offen(self):
+        return []
+
     def claim_tasks(self, limit=5, modus=None):
         self.calls.append(("claim", modus))
         return [t for t in self.tasks if modus is None or t.get("modus") == modus]

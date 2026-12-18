@@ -113,3 +113,140 @@ class GitTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.a.liefern(self.company, "test", BEREIT)
             push.assert_not_called()
+
+
+class LaufTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.company = Path(tmp.name) / "entwickler"
+        shutil.copytree(TEMPLATE_DIR, self.company)
+        self.settings = Settings(github_token="test")
+        self.z = mock.Mock(spec=ZanderClient)
+        self.z.heartbeat.return_value = {"paused": False}
+        self.z.rolle.return_value = ROLE
+        self.z.start_run.return_value = 7
+        self.z.claim_tasks.return_value = [TASK]
+        self.z.sitzungen_offen.return_value = [{"id": 8, "repo": REPO}, {"id": 9, "repo": REPO}]
+        self.z.sitzung_beanspruchen.return_value = {
+            "sitzung": {"id": 8, "abschnitt_id": 17, "arbeitsort": BRANCH,
+                        "props": {"repo": REPO, "branch": BRANCH, "basis": "stabil"}},
+            "auftrag": TEXT,
+        }
+        self.z.sitzung_melden.return_value = {"id": 8}
+        self.result = {"final_text": BEREIT, "turns": 2, "cost_usd": 0.1, "limit": "", "transcript": []}
+        self.agent = self.patch(engine, "run_agent", return_value=self.result)
+        self.prep = self.patch(abschnitte.Abschnitt, "vorbereiten", autospec=True)
+        self.liefern = self.patch(abschnitte.Abschnitt, "liefern", autospec=True, return_value=PR)
+        self.patch(ZanderClient, "from_env", return_value=self.z)
+        self.patch(engine.reporting, "send_morning_report")
+        self.patch(engine.selfopt, "reflect", return_value={})
+
+    def patch(self, obj, name, **kwargs):
+        p = mock.patch.object(obj, name, **kwargs)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def lauf(self, modus="auftrag"):
+        return asyncio.run(engine.run_night(self.company, self.settings, verbose=False, modus=modus))
+
+    def test_auftrag_bis_pr_ohne_zweite_beanspruchung(self):
+        self.lauf()
+        self.z.claim_tasks.assert_called_once_with(1, modus="sofort")
+        self.z.sitzung_beanspruchen.assert_not_called()
+        self.assertEqual(self.prep.call_args.args[0], abschnitte.aus_auftrag(TASK))
+        prompt, options = self.agent.call_args.args[:2]
+        self.assertIn("[zander-task 51]", prompt)
+        self.assertNotIn("agent/<task-id>", prompt)
+        self.assertIn("Suche verbessern", prompt.partition("<<<")[2].partition(">>>")[0])
+        self.assertFalse(options.env.get("GITHUB_TOKEN"))
+        self.assertIn("mcp__company__branch_pushen", options.disallowed_tools)
+        self.liefern.assert_called_once()
+        self.z.sitzung_melden.assert_called_once_with(8, "fertig", pr=PR, protokoll="Suche geändert, Tests grün.")
+        self.z.task_done.assert_called_once_with(51, result=PR + "\n\nSuche geändert, Tests grün.", run_id=7)
+        calls = [c[0] for c in self.z.mock_calls]
+        self.assertLess(calls.index("sitzung_melden"), calls.index("task_done"))
+
+    def test_herzschlag_weckt_freie_rolle_und_lauf_uebernimmt_eine(self):
+        self.z.claim_tasks.return_value = []
+        self.assertTrue(scheduler.sofort_faellig(self.company, self.settings))
+        self.z.sitzung_beanspruchen.assert_not_called()
+        self.lauf()
+        self.z.sitzung_beanspruchen.assert_called_once_with(id=8, abo="", geraet="", schluessel=mock.ANY)
+        self.assertIsNone(self.prep.call_args.args[0].auftrag_id)
+        self.z.sitzung_melden.assert_called_once_with(8, "fertig", pr=PR, protokoll=mock.ANY)
+        self.z.task_done.assert_not_called()
+
+    def test_andere_rolle_war_schneller(self):
+        self.z.claim_tasks.return_value = []
+        self.z.sitzung_beanspruchen.return_value = {"sitzung": None}
+        self.assertIn("skipped", self.lauf())
+        self.agent.assert_not_called()
+        self.assertEqual(self.lauf("nacht")["modus"], "nacht")
+        self.agent.assert_called_once()
+        self.prep.assert_not_called()
+        self.z.sitzung_melden.assert_not_called()
+
+    def test_fehler_beim_liefern(self):
+        self.liefern.side_effect = RuntimeError("Push fehlgeschlagen")
+        with self.assertRaisesRegex(RuntimeError, "Push"):
+            self.lauf()
+        self.z.sitzung_melden.assert_called_once_with(8, "fehler", grund="Push fehlgeschlagen")
+        self.assertEqual(self.z.task_done.call_args.kwargs["status"], "fehler")
+        self.assertFalse(self.z.task_done.call_args.kwargs["uebergabe"])
+        self.assertEqual(self.z.report.call_args.kwargs["cost_usd"], 0.1)
+
+    def test_limit_mit_uebergabe(self):
+        self.result["limit"] = "Limit erreicht"
+        with self.assertRaisesRegex(RuntimeError, "Limit"):
+            self.lauf()
+        self.liefern.assert_not_called()
+        self.z.sitzung_melden.assert_called_once_with(8, "ruht", grund=mock.ANY)
+        self.assertTrue(self.z.task_done.call_args.kwargs["uebergabe"])
+        self.assertEqual(self.z.report.call_args.kwargs["cost_usd"], 0.1)
+
+    def test_limit_auch_im_rueckfall(self):
+        self.settings.kimi_api_token = "test"
+        self.agent.side_effect = [{**self.result, "limit": "Limit"}, {**self.result, "limit": "billing_error"}]
+        with self.assertRaisesRegex(RuntimeError, "Übergabe"):
+            self.lauf()
+        self.liefern.assert_not_called()
+        self.z.sitzung_melden.assert_called_once_with(8, "ruht", grund=mock.ANY)
+        self.assertTrue(self.z.task_done.call_args.kwargs["uebergabe"])
+
+    def test_verlorene_antwort_wiederholt_nur_die_meldung(self):
+        self.z.sitzung_melden.side_effect = [None, {"id": 8}]
+        self.lauf()
+        self.assertEqual(self.z.sitzung_melden.call_count, 2)
+        self.liefern.assert_called_once()
+        self.z.task_done.assert_called_once()
+
+    def test_budgets_und_pause_vor_dem_beanspruchen(self):
+        for beat in ({"paused": True}, {"budget_usd_tag": 1, "verbraucht_usd_tag": 1}):
+            self.z.heartbeat.return_value = beat
+            self.assertIn("skipped", self.lauf())
+        self.z.heartbeat.return_value = {"paused": False}
+        with mock.patch.object(engine.Ledger, "budget_ok", return_value=False), \
+                mock.patch.object(engine.reporting, "send_alert"):
+            self.assertIn("skipped", self.lauf())
+        self.z.claim_tasks.assert_not_called()
+        self.z.sitzung_beanspruchen.assert_not_called()
+
+    def test_ohne_rechte_keine_selbstabholung(self):
+        self.z.claim_tasks.return_value = []
+        self.z.rolle.return_value = {**ROLE, "werkzeuge": ["lesen"]}
+        self.assertFalse(scheduler.sofort_faellig(self.company, self.settings))
+        self.assertIn("skipped", self.lauf())
+        self.z.sitzungen_offen.assert_not_called()
+        self.z.sitzung_beanspruchen.assert_not_called()
+
+    def test_kimi_abo_mit_text_rueckfall(self):
+        self.z.rolle.return_value = {**ROLE, "ausfuehrer": "kimi-abo"}
+        self.z.claim_tasks.return_value = [{"id": 51, "directive": TEXT}]
+        self.patch(engine.kimi_cli, "ready", return_value=(True, ""))
+        kimi = self.patch(engine.kimi_cli, "run", return_value=self.result)
+        self.lauf()
+        self.agent.assert_not_called()
+        self.assertIn(BRANCH, kimi.call_args.args[0])
+        self.assertEqual(self.liefern.call_args.args[0].branch, BRANCH)
+        self.z.sitzung_melden.assert_called_once_with(8, "fertig", pr=PR, protokoll=mock.ANY)
