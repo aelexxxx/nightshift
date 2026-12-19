@@ -138,8 +138,47 @@ async def _lebt(zander, run_id: int, title: str, lauf: asyncio.Task, pausiert: a
             print(f"[warn] Herzschlag: {exc}")
 
 
-FALLBACK_NOTE = ("\n\nNote: an earlier attempt tonight stopped because the primary model hit its usage limit. "
-                 "Read STATE.md and today's journal first and continue from there instead of starting over.")
+FALLBACK_NOTE = ("\n\nNote: an earlier attempt tonight stopped because the primary model hit its usage limit or a "
+                 "transient CLI error. Read STATE.md, today's journal, and any *-uebergabe.md note first and "
+                 "continue from there instead of starting over.")
+
+
+def _email_aktiv(settings: Settings, company: Company) -> bool:
+    return bool(company.email.enabled and settings.email_configured)
+
+
+def _kimi_abo_fallback(settings: Settings, company: Company, role: dict | None, env: dict, options):
+    """Besten verfügbaren Ersatz-Zugang nach Kimi-CLI-Ausfall wählen -> (access, options, reflect_env, label) | None."""
+    if settings.fallback_ready:
+        fb_env = {**env, **settings.fallback_env()}
+        return ("kimi", dataclasses.replace(options, model=settings.fallback_model, env=fb_env),
+                settings.fallback_env(), f"{settings.fallback_model} (Kimi-API)")
+    if settings.subscription or settings.anthropic_api_key:
+        model = company.model if str(company.model or "").startswith("claude-") else settings.model
+        access = "abo" if settings.subscription else "api"
+        return (access, dataclasses.replace(options, model=model, env=dict(env)), None, f"{model} (Claude-{access})")
+    or_model = str(settings.openrouter_model or "")
+    if not or_model and role and "/" in str(role.get("modell") or ""):
+        or_model = str(role["modell"])
+    if settings.openrouter_ready and or_model:
+        or_env = {**env, **settings.openrouter_env(or_model)}
+        return ("openrouter", dataclasses.replace(options, model=or_model, env=or_env),
+                settings.openrouter_env(or_model), f"{or_model} (OpenRouter)")
+    return None
+
+
+def _uebergabe_schreiben(company: Company, stem: str, grund: str, transcript: list[str]) -> Path | None:
+    """Sichert den letzten Zwischenstand bei Abbruch/Übergabe lokal, damit der nächste Lauf nahtlos anknüpft."""
+    if not transcript and not grund:
+        return None
+    company.journal.mkdir(parents=True, exist_ok=True)
+    path = company.journal / f"{stem}-uebergabe.md"
+    tail = [rollen._clean(line, 400) for line in transcript[-15:] if str(line).strip()]
+    body = [f"# Übergabe {stem}", "", f"Grund: {rollen._clean(grund, 400)}", ""]
+    if tail:
+        body += ["## Letzte Schritte vor dem Abbruch", ""] + [f"- {line}" for line in tail] + [""]
+    path.write_text("\n".join(body), encoding="utf-8")
+    return path
 
 
 def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: dict | None = None) -> str:
@@ -164,7 +203,7 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: d
 - Autonomy: {company.autonomy} ({'you act directly' if company.autonomy == 'full' else 'outbound messages are queued for human approval'})
 - Mode: {company.mode} ({'a personal interest project, not a business: no sales, no outreach, no ads; build, learn, write, and record what you learned' if company.mode == 'interesse' else 'a business: revenue and customers matter'})
 - Cold outreach allowed: {'yes' if company.cold_outreach else 'NO — only contact people with an existing relationship, inbound interest, or explicit opt-in'}
-- Enabled channels: {', '.join(channels) or 'none (work internally, queue drafts)'}
+- Enabled channels: {', '.join(channels) or 'none — no email inbox (do NOT call check_inbox; work internally, queue drafts)'}
 - KPIs to track: {', '.join(company.kpis) or 'define sensible KPIs yourself and log them'}
 - Owner email (your human): {company.owner_email or settings.owner_email}
 
@@ -192,7 +231,7 @@ NIGHTLY_PROMPT = """Tonight's run for {name} — {today}.
 
 Follow the Nightly Protocol from your system prompt. In short:
 1. Orient: read IDEA.md, STATE.md, memory/ (VOICE.md, AUDIENCE.md, LESSONS.md), \
-the last 2 journal entries, and check_inbox + get_budget_status. If a github repo \
+the last 2 journal entries (plus any *-uebergabe.md handover note), and {inbox_step}. If a github repo \
 exists, check open issues.
 2. Decide the single highest-leverage objective for tonight, plus at most 2 \
 secondary tasks. Write the plan down first.
@@ -358,6 +397,17 @@ async def run_night(company_path: Path, settings: Settings,
         extra += CODE_NOTE.format(repos=", ".join(role.get("repos") or []))
     if zander:
         extra += REPORT_NOTE.format(today=stem)
+    hat_arbeit = bool(on_demand or zander_tasks or extra_task or abschnitt)
+    fragen_text, drosseln = rollen.offene_fragen_block(role, hat_arbeit=hat_arbeit)
+    if fragen_text:
+        extra += fragen_text
+    if drosseln:
+        company.max_turns = min(company.max_turns, rollen.WARTUNGS_MAX_TURNS)
+        options = dataclasses.replace(options, max_turns=company.max_turns)
+    email_aktiv = _email_aktiv(settings, company)
+    inbox_step = ("check_inbox + get_budget_status" if email_aktiv else
+                  "get_budget_status (no email inbox is configured for this company — do NOT call check_inbox or "
+                  "report it missing; check Zander tools such as auftraege_abholen, stand_lesen, neueste_fakten instead)")
     weekly_file = PROMPTS_DIR / "weekly_review.md"
     if on_demand:
         prompt = AUFTRAG_PROMPT.format(name=company.name, today=today, stem=stem, extra=extra)
@@ -365,7 +415,7 @@ async def run_night(company_path: Path, settings: Settings,
         prompt = weekly_file.read_text(encoding="utf-8").format(
             name=company.name, today=today, extra=extra)
     else:
-        prompt = NIGHTLY_PROMPT.format(name=company.name, today=today, extra=extra)
+        prompt = NIGHTLY_PROMPT.format(name=company.name, today=today, inbox_step=inbox_step, extra=extra)
 
     started = datetime.now()
     started_ts = started.timestamp()
@@ -382,22 +432,37 @@ async def run_night(company_path: Path, settings: Settings,
     waechter.melden = recorder.pruefung
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
+    used_kimi_cli = use_kimi_cli
     pausiert = asyncio.Event()
 
     async def execute() -> dict:
-        nonlocal access, reflect_env, transcript
+        nonlocal access, reflect_env, transcript, used_kimi_cli
         if abschnitt:
             await asyncio.to_thread(abschnitt.vorbereiten, company.path, settings, role)
         if use_kimi_cli:   # Kimi Code CLI mit dem Abo; Zander über MCP, keine In-Process-Werkzeuge der Firma
             access = "kimi-abo"
+            used_kimi_cli = True
             result = await kimi_cli.run(prompt, options.system_prompt, cwd=company.path,
                                         zander_mcp=zander_mcp_server(company.slug), env=env,
                                         model=_kimi_modell(role), verbose=verbose, recorder=recorder,
                                         weitere=kimi_cli.firmen_server(company.path))
-        else:
-            result = await run_agent(prompt, options, verbose, on_message=recorder)
+            transcript += result["transcript"]
+            grund = result.get("limit") or result.get("transient_error") or ""
+            if grund and grund != RUN_LIMIT:
+                fb = _kimi_abo_fallback(settings, company, role, env, options)
+                if fb is not None:
+                    fb_access, fb_options, fb_reflect, fb_label = fb
+                    print(f"[fallback] {grund} → weiter mit {fb_label}")
+                    transcript.append(f"[fallback: {grund} → {fb_label}]")
+                    prev_turns = int(result.get("turns") or 0)
+                    result = await run_agent(prompt + FALLBACK_NOTE, fb_options, verbose, on_message=recorder)
+                    transcript += result["transcript"]
+                    result["turns"] = int(result.get("turns") or 0) + prev_turns
+                    access, reflect_env, used_kimi_cli = fb_access, fb_reflect, False
+            return result
+        result = await run_agent(prompt, options, verbose, on_message=recorder)
         transcript += result["transcript"]
-        if result["limit"] and result["limit"] != RUN_LIMIT and settings.fallback_ready and not use_kimi_cli:
+        if result["limit"] and result["limit"] != RUN_LIMIT and settings.fallback_ready:
             # Abo-Limit erreicht: dieselbe Nacht über Kimi fortsetzen
             print(f"[fallback] {result['limit']} → weiter mit {settings.fallback_model} (Kimi)")
             transcript.append(f"[fallback: {result['limit']} → {settings.fallback_model}]")
@@ -421,7 +486,9 @@ async def run_night(company_path: Path, settings: Settings,
         ledger.record_cost(cost_usd)
         if result["limit"]:
             raise RuntimeError(f"{result['limit']} (Limit erreicht, Übergabe)")
-        if not use_kimi_cli:
+        if result.get("transient_error"):
+            raise RuntimeError(f"{result['transient_error']} (CLI-Ausfall, Übergabe)")
+        if not used_kimi_cli:
             await waechter.am_ende()
         if abschnitt:
             if waechter.halt:
@@ -451,6 +518,12 @@ async def run_night(company_path: Path, settings: Settings,
             exc = RuntimeError("Nightshift wird neu gestartet (Übergabe)")
         recorder.result(f"{'Übergeben' if uebergabe else 'Abgebrochen'}: {type(exc).__name__}: {exc}",
                         error=not uebergabe)
+        # Am Limit, bei Pause, Neustart und transienten CLI-Ausfällen: Übergabe mit Zwischenstand statt Kontextverlust
+        text = str(exc).lower()
+        limit = uebergabe or any(w in text for w in ("limit", "zeitüberschreitung", "übergabe",
+                                                     "prompt turn ended", "failed to run prompt"))
+        if transcript or limit:
+            _uebergabe_schreiben(company, stem, f"{type(exc).__name__}: {exc}", transcript)
         if zander:  # Zander erfährt vom Abbruch; Übergaben sind keine Fehlerläufe
             zander.report(run_id=run_id, external_id=external_id,
                           status="uebersprungen" if uebergabe else "fehler", title=title,
@@ -458,9 +531,6 @@ async def run_night(company_path: Path, settings: Settings,
                           report="\n\n".join(transcript)[-20000:], meta={"company": company.slug}, cost_usd=cost_usd,
                           struktur={"betrieb": {"zugang": access, **({} if uebergabe else {
                               "fehler": f"{type(exc).__name__}: {exc}"[:300]})}})
-            # Am Limit, bei Pause und Neustart: Übergabe statt Fehler, mit Arbeitsstand für den nächsten Lauf
-            text = str(exc).lower()
-            limit = uebergabe or any(w in text for w in ("limit", "zeitüberschreitung", "übergabe"))
             if abschnitt:
                 zander.sitzung_melden(abschnitt.id, "ruht" if limit else "fehler", grund=rollen._clean(str(exc), 500))
             for t in zander_tasks:
@@ -497,7 +567,7 @@ async def run_night(company_path: Path, settings: Settings,
     # Die Selbstbewertung läuft beim selben Zugang wie der Lauf, nie ungefragt über das Claude-Abo
     if on_demand:
         reflection = {}
-    elif use_kimi_cli:
+    elif used_kimi_cli:
         reflection = await selfopt.reflect(settings, company, journal_file, kimi=True)
     elif start_env.get("ANTHROPIC_BASE_URL") and reflect_env is None:
         reflection = await selfopt.reflect(settings, company, journal_file, env=start_env, model=start_model)
