@@ -16,7 +16,37 @@ from pathlib import Path
 MAX_DETAIL = 1500
 MAX_AUSGABE = 4000     # wie in Zander (agents_ext.MAX_AUSGABE)
 BATCH = 5            # Schritte gehen fast live an Zander
+WARTUNGS_MAX_TURNS = 25
 _SECRET = re.compile(r"(?i)(sk-[a-z0-9_-]{8,}|ghp_[a-z0-9]{8,}|bearer\s+[a-z0-9._-]{12,}|token[=:]\s*\S{8,})")
+
+
+def offene_fragen_block(role: dict | None, *, hat_arbeit: bool = False) -> tuple[str, bool]:
+    """Offene unbeantwortete Fragen an Alex als Prompt-Block + Flag, ob der Lauf gedrosselt werden soll."""
+    items = [f for f in (role or {}).get("offene_fragen") or [] if isinstance(f, dict) and str(f.get("text") or "").strip()]
+    if not items:
+        return "", False
+    lines = []
+    wartet_lang = False
+    for f in items[:15]:
+        gefragt = int(f.get("gefragt") or 1)
+        tage = float(f.get("seit_tagen") or 0)
+        if gefragt >= 2 or tage >= 3:
+            wartet_lang = True
+        meta = []
+        if gefragt > 1:
+            meta.append(f"asked ×{gefragt}")
+        if tage >= 1:
+            meta.append(f"open {int(tage)}d")
+        suffix = f" ({', '.join(meta)})" if meta else ""
+        lines.append(f"- #{f.get('id', '?')}: {_clean(str(f['text']).strip(), 200)}{suffix}")
+    drosseln = wartet_lang and not hat_arbeit
+    hinweis = ("\nDo NOT re-ask these questions or open duplicate blocker questions in Zander. "
+               "If work depends on them, skip that work."
+               + (f" Because owner answers are still pending and no new task arrived, this run is capped at "
+                  f"{WARTUNGS_MAX_TURNS} turns: only do clearly unblocked work, otherwise write a brief status "
+                  f"update and finish early." if drosseln else ""))
+    return ("\n\n## Open questions already waiting for the owner (DO NOT ask again)\n\n"
+            + "\n".join(lines) + "\n" + hinweis), drosseln
 
 
 def role_block(role: dict | None) -> str:

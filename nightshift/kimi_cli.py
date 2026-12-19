@@ -21,7 +21,30 @@ import sys
 from pathlib import Path
 
 TIMEOUT_S = 45 * 60
+RETRY_DELAY_S = 5.0
 LIMIT_WORDS = ("rate limit", "rate_limit", "429", "quota", "usage limit", "limit reached", "insufficient balance")
+TRANSIENT_WORDS = (
+    "failed to run prompt",
+    "prompt turn ended with reason: failed",
+    "502",
+    "503",
+    "504",
+    "overloaded",
+    "connection reset",
+    "econnreset",
+    "temporarily unavailable",
+    "service unavailable",
+    "bad gateway",
+    "internal server error",
+    "retiring",
+)
+RETRY_NOTE = ("\n\nNote: the previous Kimi Code CLI turn stopped with a transient error. "
+              "Read STATE.md and today's journal first and continue from where you left off instead of starting over.")
+
+
+def is_transient_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(w in low for w in TRANSIENT_WORDS)
 
 
 def binary() -> str | None:
@@ -161,21 +184,12 @@ def parse_line(line: str) -> dict:
             "fehler": (error.get("message") if isinstance(error, dict) else str(error)) if error else ""}
 
 
-async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | None, env: dict | None = None,
-              model: str | None = None, verbose: bool = True, recorder=None, weitere: dict | None = None) -> dict:
-    """Ein Lauf. -> {final_text, cost_usd, turns, transcript, limit} wie `engine.run_agent`."""
-    out = {"final_text": "", "cost_usd": 0.0, "turns": 0, "transcript": [], "limit": ""}
-    kimi = binary()
-    if not kimi:
-        raise RuntimeError("Kimi Code CLI fehlt")
+async def _run_once(full: str, *, kimi: str, cwd: Path, zander_mcp: dict | None, env: dict | None = None,
+                    model: str | None = None, verbose: bool = True, recorder=None,
+                    weitere: dict | None = None) -> dict:
+    """Einzelner Kimi-CLI-Aufruf. -> {final_text, cost_usd, turns, transcript, limit, transient_error}."""
+    out = {"final_text": "", "cost_usd": 0.0, "turns": 0, "transcript": [], "limit": "", "transient_error": ""}
     mcp_path, mcp_env = write_mcp(cwd, zander_mcp, weitere)
-    full = (f"# Your role and rules\n\n{system_prompt}\n\n# This run\n\n{prompt}\n\n"
-            "Zander's tools are available as the MCP server `zander` (e.g. stand_schreiben, datei_ablegen, "
-            "erzeugnis_abgeben, programm_abgeben, frage_stellen). frage_stellen always gets a `kategorie` "
-            "(persoenlich, geld, zugang, aussen, richtung: only then it is for the owner); if Zander answers "
-            "`an: \"rolle\"` the question is your own work: decide it yourself and note it with stand_schreiben."
-            + (" Your company's tools (ledger, mail, ...) are the MCP server `company`; subagents mentioned in your "
-               "rules do not exist here, do that work yourself." if weitere and "company" in weitere else ""))
     args = [kimi, "-p", full, "--output-format", "stream-json"]
     if model:
         args += ["-m", model]
@@ -209,8 +223,12 @@ async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | 
             for call_id, inhalt, fehler in event["ergebnisse"]:
                 if recorder is not None:          # Ausgabe nur an Zander (gekürzt, ohne Geheimnisse), nie ins Protokoll
                     recorder.ausgabe(call_id, inhalt, fehler=fehler)
-            if event["fehler"] and any(w in event["fehler"].lower() for w in LIMIT_WORDS):
-                out["limit"] = f"Kimi: {event['fehler'][:200]}"
+            if event["fehler"]:
+                low_err = event["fehler"].lower()
+                if any(w in low_err for w in LIMIT_WORDS):
+                    out["limit"] = f"Kimi: {event['fehler'][:200]}"
+                elif is_transient_error(event["fehler"]) and not out["transient_error"]:
+                    out["transient_error"] = f"Kimi: {event['fehler'][:200]}"
 
     try:
         await asyncio.wait_for(read(), timeout=TIMEOUT_S)
@@ -230,7 +248,53 @@ async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | 
         low = err.lower()
         if any(w in low for w in LIMIT_WORDS):
             out["limit"] = out["limit"] or f"Kimi: {err.strip()[-200:]}"
-        elif not out["limit"]:
+        elif is_transient_error(err):
+            out["transient_error"] = out["transient_error"] or f"Kimi: {err.strip()[-260:]}"
+        elif not out["limit"] and not out["transient_error"]:
             raise RuntimeError(f"Kimi Code CLI beendet mit {code}: {err.strip()[-400:]}")
     out["final_text"] = last_text
+    return out
+
+
+async def run(prompt: str, system_prompt: str, *, cwd: Path, zander_mcp: dict | None, env: dict | None = None,
+              model: str | None = None, verbose: bool = True, recorder=None, weitere: dict | None = None,
+              retries: int = 1, retry_delay_s: float = RETRY_DELAY_S) -> dict:
+    """Ein Lauf. -> {final_text, cost_usd, turns, transcript, limit, transient_error} wie `engine.run_agent`."""
+    kimi = binary()
+    if not kimi:
+        raise RuntimeError("Kimi Code CLI fehlt")
+    base = (f"# Your role and rules\n\n{system_prompt}\n\n# This run\n\n{prompt}\n\n"
+            "Zander's tools are available as the MCP server `zander` (e.g. stand_schreiben, datei_ablegen, "
+            "erzeugnis_abgeben, programm_abgeben, frage_stellen). frage_stellen always gets a `kategorie` "
+            "(persoenlich, geld, zugang, aussen, richtung: only then it is for the owner); if Zander answers "
+            "`an: \"rolle\"` the question is your own work: decide it yourself and note it with stand_schreiben."
+            + (" Your company's tools (ledger, mail, ...) are the MCP server `company`; subagents mentioned in your "
+               "rules do not exist here, do that work yourself." if weitere and "company" in weitere else ""))
+    transcript: list[str] = []
+    total_turns = 0
+    total_cost = 0.0
+    last_text = ""
+    attempts = max(1, int(retries) + 1)
+    out: dict = {"final_text": "", "cost_usd": 0.0, "turns": 0, "transcript": [], "limit": "", "transient_error": ""}
+    for attempt in range(attempts):
+        full = base if attempt == 0 else base + RETRY_NOTE
+        out = await _run_once(full, kimi=kimi, cwd=cwd, zander_mcp=zander_mcp, env=env, model=model,
+                              verbose=verbose, recorder=recorder, weitere=weitere)
+        transcript.extend(out["transcript"])
+        total_turns += out["turns"]
+        total_cost += out["cost_usd"]
+        if out["final_text"]:
+            last_text = out["final_text"]
+        if not out["transient_error"] or out["limit"] or attempt + 1 >= attempts:
+            break
+        msg = f"[retry] Kimi CLI transienter Fehler ({out['transient_error']}); neuer Versuch {attempt + 2}/{attempts}"
+        transcript.append(msg)
+        if verbose:
+            print(msg)
+        if retry_delay_s > 0:
+            await asyncio.sleep(retry_delay_s)
+    out["transcript"] = transcript
+    out["turns"] = total_turns
+    out["cost_usd"] = total_cost
+    out["final_text"] = out["final_text"] or last_text
     return out

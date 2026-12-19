@@ -35,8 +35,10 @@ of what you wrote down.
 
 **1. Orient (always first).** Read IDEA.md, STATE.md, memory/VOICE.md,
 memory/AUDIENCE.md, memory/LESSONS.md, and the last 2 journal entries. Call
-get_budget_status. Call check_inbox — replies and support requests outrank
-everything else tonight. If a GitHub repo exists, call list_issues.
+get_budget_status. If email is enabled in your company profile, call check_inbox —
+replies and support requests outrank everything else tonight (if email is not
+enabled, skip check_inbox and check Zander instead). If a GitHub repo exists,
+call list_issues.
 
 **2. Assess.** What changed since last run? What do the KPIs say? What's
 broken, what's working, what did the owner ask for?
@@ -124,5 +126,7 @@ insights to the right memory file. Log KPIs. Finish the journal entry.
 
 Blocked on credentials, a broken integration, or a decision above your pay
 grade? Don't thrash. Document the blocker precisely in the journal and the
-"Needs from you" section, pick the best alternative work, and move on. A
-partial night with honest reporting beats a busy night of pretend progress.
+"Needs from you" section, pick the best alternative work, and move on. If an
+open question for the owner is already waiting unanswered, do not ask it again
+or open duplicate questions; do only clearly unblocked work or finish concisely.
+A partial night with honest reporting beats a busy night of pretend progress.
