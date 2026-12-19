@@ -469,5 +469,35 @@ class EngineTest(unittest.TestCase):
         self.assertEqual([q["zustand"] for q in vertrag.quittungen], ["bestaetigt"])
 
 
+class UnterbrechungTest(_Fall):
+    def test_geaendertes_kriterium_braucht_neues_urteil(self):
+        w = self._waechter(1)
+
+        async def ungueltig(prompt):
+            (self.schritt / "CONTEXT.md").write_text(_context("x", "Neue Prüfung.", aussen=True), encoding="utf-8")
+            return "pass"
+
+        w.urteil = ungueltig
+        self.assertFalse(self._weiter(w)["continue_"])
+        self.assertEqual(self.zander.gesendet, [])
+        self.assertFalse(self._senden(1)["ausgefuehrt"])
+        self.assertFalse(self._weiter(self._waechter(1, urteil="fail: neue Prüfung"))["continue_"])
+
+    def test_leeres_kriterium_uebernimmt_keine_anleitung(self):
+        (self.schritt / "CONTEXT.md").write_text(_context("x", "   ", aussen=True), encoding="utf-8")
+        self.assertFalse(self._weiter(self._waechter(1))["continue_"])
+        self.assertEqual(self.urteile, 0)
+        self.assertEqual(self._gesendet(), 0)
+
+    def test_schreibabbruch_hinterlaesst_keine_sendung(self):
+        self.assertEqual(self._weiter(self._waechter(1)), {})
+        with mock.patch.object(wirkung.json, "dump", side_effect=OSError("Schreibabbruch")):
+            with self.assertRaises(OSError):
+                self._senden(1)
+        self.assertEqual(list(self.ausgang.iterdir()), [])
+        self.assertTrue(self._senden(1)["ausgefuehrt"])
+        self.assertEqual(self._gesendet(), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -75,7 +75,7 @@ def vertrag(schritt: Path) -> str:
     """Der Satz unter „## Prüfung“ in der `CONTEXT.md` des Schritts (erster Absatz); leer, wenn keiner festgelegt
     ist."""
     text = abschnitt(schritt, "prüfung", "pruefung")
-    return "" if text.casefold().startswith("nicht festgelegt") else text
+    return "" if text.casefold().startswith(("nicht festgelegt", "ergebnis in `check.md`")) else text
 
 
 def pflicht(schritt: Path) -> str:
@@ -211,7 +211,6 @@ class Schrittpruefung:
         self.halt = ""
         self.beruehrt: set[Path] = set()
         self.gemeldet: dict[Path, str] = {}
-        self.frisch: dict[Path, dict] = {}       # Quittungen, die Zander in diesem Lauf frisch geschickt hat
 
     def schritt_von(self, pfad) -> Path | None:
         if not pfad or not isinstance(pfad, str):
@@ -258,19 +257,24 @@ class Schrittpruefung:
         streng = bool(pflicht(schritt))
         stand = stand_lesen(schritt) if streng else {}
         aktuell = fassung(schritt) if streng else ""
+        kriterium = vertrag(schritt) if streng else ""
         if (not zeile or (zeile.startswith("fail") and _ausgabe_neuer(schritt, check))
                 or (streng and (stand.get("geprueft") != aktuell or stand.get("zeile") != zeile
-                                or stand.get("kriterium") != vertrag(schritt)))):
+                                or stand.get("kriterium") != kriterium))):
             zeile = await self.pruefen(schritt)
+            if streng and (vertrag(schritt) != kriterium or fassung(schritt) != aktuell or not pflicht(schritt)):
+                self.halt = "Ausgabe oder Prüfkriterium während der Prüfung geändert. Erneut prüfen."
+                stand.update(geprueft=None, quittung=None, wartet=self.halt)
+                stand_schreiben(schritt, stand)
+                return "fail: " + self.halt
             check.write_text(f"{zeile}\n\nGeprüft von Nightshift am {datetime.now():%d.%m.%Y %H:%M}.\n",
                              encoding="utf-8")
             if streng:
-                stand.update(geprueft=aktuell, kriterium=vertrag(schritt), quittung=None)
+                stand.update(geprueft=aktuell, kriterium=kriterium, quittung=None)
                 stand_schreiben(schritt, stand)
         if streng:
-            if self.gemeldet.get(schritt) != zeile or not self._quittiert(schritt, zeile, aktuell):
-                self.gemeldet[schritt] = zeile
-                self._quittung_holen(schritt, zeile, aktuell)
+            # Auch derselbe Wächter muss eine zwischenzeitliche Rücknahme bemerken.
+            self._quittung_holen(schritt, zeile, aktuell)
             return zeile
         if self.gemeldet.get(schritt) != zeile:
             self.gemeldet[schritt] = zeile
@@ -283,19 +287,12 @@ class Schrittpruefung:
                 print(f"[warn] Prüfung {rel}: {zeile} (nicht bei Zander angekommen, Lauf geht weiter)")
         return zeile
 
-    def _quittiert(self, schritt: Path, zeile: str, aktuell: str) -> bool:
-        """Nur eine frische Antwort aus diesem Wächter zählt, nie eine Quittung, die schon in `quittung.json` lag."""
-        q = self.frisch.get(schritt)
-        kennung = {"schritt": (q or {}).get("schritt"), "versuch": (q or {}).get("versuch"), "fassung": aktuell}
-        return q is not None and quittung_passt(q, self.run_id, kennung, zeile)
-
     def _quittung_holen(self, schritt: Path, zeile: str, aktuell: str) -> None:
         """Pflichtprüfung: Ergebnis mit Kennung an Zander, Quittung im Wartezustand ablegen; ohne passende Quittung
         hält der Lauf an (auch wenn Zander nicht antwortet, das ist der Unterschied zu einer gewöhnlichen Prüfung)."""
         rel = schritt.relative_to(self.root).as_posix()
         stand = stand_lesen(schritt)
         kennung = anfrage(stand, self.run_id, rel, zeile, aktuell)
-        self.frisch.pop(schritt, None)
         # Eine alte lokale Quittung gilt nie als neue Antwort: bis Zander frisch antwortet, liegt keine vor.
         stand.update(run_id=self.run_id, zeile=zeile, anfrage=kennung, quittung=None, wartet="Quittung angefragt.")
         stand_schreiben(schritt, stand)               # vor dem Senden: ein Neustart liefert dieselbe Kennung nach
@@ -312,7 +309,6 @@ class Schrittpruefung:
                 break
         stand["quittung"] = quittung
         if quittung_passt(quittung, self.run_id, kennung, zeile):
-            self.frisch[schritt] = quittung
             stand["wartet"] = ""
         else:
             q = stand.get("quittung") or {}

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -33,11 +35,15 @@ def versand_simulieren(ausgang: Path, schluessel: str, schritt: Path) -> bool:
     root = schritt / pruefung.AUSGABE
     sendung = {"schluessel": schluessel, "am": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
                "dateien": [p.relative_to(root).as_posix() for p in pruefung._ausgabe_dateien(schritt)]}
-    try:
-        with _datei(ausgang, schluessel).open("x", encoding="utf-8") as f:
-            json.dump(sendung, f, ensure_ascii=False)
-    except FileExistsError:
-        return False
+    # Erst die vollständig geschriebene Datei exklusiv sichtbar machen.
+    with tempfile.NamedTemporaryFile(dir=ausgang, mode="w", encoding="utf-8") as f:
+        json.dump(sendung, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+        try:
+            os.link(f.name, _datei(ausgang, schluessel))
+        except FileExistsError:
+            return False
     return True
 
 
@@ -94,6 +100,8 @@ def ausfuehren(zander, schritt: Path, *, run_id, freigegeben: bool, ausgang: Pat
     if warum:
         return nein(f"Zander hat die Quittung nicht eingelöst: {fehler or warum}")
     # Unmittelbar vor der Ablage noch einmal: dieselbe Fassung, ausdrückliche Freigabe, noch nicht ausgeführt
+    if stand.get("kriterium") != pruefung.vertrag(schritt) or not pruefung.pflicht(schritt):
+        return nein("Der Schrittvertrag hat sich während des Einlösens geändert.")
     if pruefung.fassung(schritt) != kennung["fassung"]:
         return nein("Die Ausgabe hat sich während des Einlösens geändert.")
     if freigegeben is not True:
