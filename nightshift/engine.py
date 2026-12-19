@@ -430,6 +430,7 @@ async def run_night(company_path: Path, settings: Settings,
         zander.heartbeat("laeuft", current_task=title, autonomy=company.autonomy, run_id=run_id)
     recorder = rollen.StepRecorder(zander, run_id)
     waechter.melden = recorder.pruefung
+    waechter.quittieren, waechter.run_id = recorder.quittung, run_id
     access = "abo" if settings.subscription else "api"
     reflect_env: dict | None = None
     used_kimi_cli = use_kimi_cli

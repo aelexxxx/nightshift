@@ -142,6 +142,26 @@ class ZanderClient:
             self._post(path, {"schritte": ohne})
         return False
 
+    def quittung(self, run_id: int | None, step: dict) -> dict | None:
+        """Pflichtprüfung vor Außenwirkung (Zander FUND4): einen Schritt mit `pruefung` und `quittung` ({schritt,
+        versuch, fassung}) senden. -> Zanders Quittung genau dieser Kennung oder None. Anders als `schritte` gibt es
+        keinen Rückfall ohne Feld: ohne Quittung wartet der Lauf."""
+        kennung = step.get("quittung") or {}
+        if not run_id or not kennung:
+            return None
+        res = self._post(f"/api/agents/runs/{int(run_id)}/schritte", {"schritte": [step]})
+        for q in (res or {}).get("quittungen") or []:
+            if isinstance(q, dict) and all(q.get(k) == kennung.get(k) for k in ("schritt", "versuch", "fassung")):
+                return q
+        return None
+
+    def quittung_einloesen(self, run_id: int | None, quittung_id, kennung: dict) -> dict | None:
+        """Quittung unmittelbar vor der Wirkung einlösen. -> {eingeloest, erneut, grund, quittung} oder None."""
+        if not run_id or not quittung_id:
+            return None
+        return self._post(f"/api/agents/runs/{int(run_id)}/quittungen/{int(quittung_id)}/einloesen",
+                          {k: kennung.get(k) for k in ("schritt", "versuch", "fassung")})
+
     def gelernt(self, text: str) -> None:
         if text.strip():
             self._post("/api/agents/rolle/gelernt", {"text": text[:3000]})
