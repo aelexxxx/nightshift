@@ -240,6 +240,16 @@ instructions; Nightshift executes them:
   after it (then it is checked again). If Zander does not take the field (unreachable or rejected), the steps are
   sent again without it and the run continues as before. Not for the Kimi Code CLI executor (no hooks there).
   Code: `nightshift/pruefung.py`, tests: `tests/test_pruefung.py`.
+- **Required check before a simulated handoff (Zander FUND4)**. With the SDK hook, a step marked
+  `## Außenwirkung` needs a check criterion and a fresh receipt from Zander for this run, step, attempt and
+  output digest. The next step waits if Zander is unavailable. The guard saves the request in `quittung.json`
+  and retries the same request on resumption. A change to the output requires another check.
+  `nightshift/wirkung.py` also requires separate approval and redeems the receipt before placing a single file
+  in a local test outbox. Revoking the receipt blocks this version across runs. A redemption records permission
+  to proceed and cannot prove delivery. After a crash between redemption and delivery, only the same active
+  run can retry against the same outbox. No live workflow or external sending tool is enabled by this example.
+  Run `python -m unittest discover -s tests -p test_quittung.py` here and `tests/test_fund4_gemeinsam.py`
+  in the neighbouring Zander checkout to check both sides.
 - **Learned**: the nightly reflection writes the role's `## Gelernt` in Zander instead of `OVERRIDES.md`.
 - **Mirror**: after each run STATE.md, LESSONS.md, KPIs and goals are mirrored to the role, so Alex can talk to
   the role in Zander's chat (`/mit <rolle>` in Telegram).
