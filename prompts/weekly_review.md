@@ -1,8 +1,7 @@
 Tonight is the WEEKLY STRATEGY REVIEW for {name} — {today}.
 
-This run is about steering, not rowing. Follow this protocol instead of the
-normal nightly one (orient exactly as usual first: state, memory, inbox,
-budget, issues — inbound replies still outrank everything).
+Review the strategy for the coming week. First read STATE.md and memory,
+check open issues and run {inbox_step}. Prioritize replies on enabled channels.
 
 1. **Goals audit.** For every goal in your Goals block: trend over the last
    7 days (read kpis.csv, compare to the week before), on/off track for the

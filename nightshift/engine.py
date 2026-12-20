@@ -188,12 +188,16 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: d
         base += "\n\n" + standards_file.read_text(encoding="utf-8")
 
     channels = []
-    if company.email.enabled and settings.email_configured:
+    if _email_aktiv(settings, company):
         channels.append(f"email (cap {company.email.daily_cap}/day)")
     if company.twitter.enabled and settings.x_configured:
         channels.append(f"twitter (cap {company.twitter.daily_cap}/day)")
     if company.github and settings.github_configured:
         channels.append("github")
+
+    channel_info = ', '.join(channels) or 'none'
+    if not _email_aktiv(settings, company):
+        channel_info += ' — no email inbox (do NOT call check_inbox, queue email drafts)'
 
     profile = f"""
 ## Company profile (from company.yaml — read-only facts)
@@ -203,7 +207,7 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: d
 - Autonomy: {company.autonomy} ({'you act directly' if company.autonomy == 'full' else 'outbound messages are queued for human approval'})
 - Mode: {company.mode} ({'a personal interest project, not a business: no sales, no outreach, no ads; build, learn, write, and record what you learned' if company.mode == 'interesse' else 'a business: revenue and customers matter'})
 - Cold outreach allowed: {'yes' if company.cold_outreach else 'NO — only contact people with an existing relationship, inbound interest, or explicit opt-in'}
-- Enabled channels: {', '.join(channels) or 'none — no email inbox (do NOT call check_inbox; work internally, queue drafts)'}
+- Enabled channels: {channel_info}
 - KPIs to track: {', '.join(company.kpis) or 'define sensible KPIs yourself and log them'}
 - Owner email (your human): {company.owner_email or settings.owner_email}
 
@@ -413,7 +417,7 @@ async def run_night(company_path: Path, settings: Settings,
         prompt = AUFTRAG_PROMPT.format(name=company.name, today=today, stem=stem, extra=extra)
     elif goals_mod.is_review_day(company) and weekly_file.exists():
         prompt = weekly_file.read_text(encoding="utf-8").format(
-            name=company.name, today=today, extra=extra)
+            name=company.name, today=today, inbox_step=inbox_step, extra=extra)
     else:
         prompt = NIGHTLY_PROMPT.format(name=company.name, today=today, inbox_step=inbox_step, extra=extra)
 

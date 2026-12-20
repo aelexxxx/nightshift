@@ -122,7 +122,9 @@ Every nightly run sees live progress (computed from kpis.csv) and must move
 the most lagging goal or instrument it. On `review_day` the run switches to a
 **weekly strategy review**: audit goal trends, close experiments with honest
 verdicts (memory/EXPERIMENTS.md), rank channels by results-per-effort, and
-place next week's 1–2 bets. The reflection pass grades nights against goal
+place next week's 1–2 bets. Both the nightly run and the weekly review ask
+for an inbox check only when the company's email channel is enabled and
+configured. The reflection pass grades nights against goal
 progress — nights that ignore lagging goals get capped grades, which flows
 into the self-optimized playbook. Check anytime: `nightshift goals <slug>`.
 
