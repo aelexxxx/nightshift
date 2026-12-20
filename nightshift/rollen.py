@@ -181,6 +181,17 @@ class StepRecorder:
                                                         "detail": _clean(detail), "tool_use_id": schluessel,
                                                         "pruefung": zeile}]))
 
+    def quittung(self, titel: str, detail: str, zeile: str, schluessel: str, kennung: dict) -> dict | None:
+        """Pflichtprüfung (`pruefung.Schrittpruefung`, Zander FUND4): wie `pruefung`, dazu `quittung` mit Schritt,
+        Versuch und Fassung. -> Zanders Quittung oder None."""
+        self.flush()
+        if not self.zander:
+            return None
+        self.count += 1
+        return self.zander.quittung(self.run_id, {"art": "ergebnis", "titel": _clean(titel, 200),
+                                                  "detail": _clean(detail), "tool_use_id": schluessel,
+                                                  "pruefung": zeile, "quittung": dict(kennung)})
+
     def result(self, text: str, *, error: bool = False) -> None:
         self._add({"art": "fehler" if error else "ergebnis", "titel": _clean(text.strip().split("\n", 1)[0], 200),
                    "detail": _clean(text, 3000)})

@@ -228,9 +228,20 @@ class InboxGuardAndQuestionCapTest(unittest.TestCase):
     def test_no_email_forbids_check_inbox_call(self):
         settings = Settings(claude_oauth_token="abo")
         role = {"slug": "nightshift/monnstr", "anweisung": "Umbau planen."}
-        cap = self._run_capture(settings, role)
-        self.assertIn("do NOT call check_inbox", cap["prompt"])
-        self.assertIn("do NOT call check_inbox", cap["system_prompt"])
+        for weekly in (False, True):
+            with self.subTest(weekly=weekly), mock.patch.object(engine.goals_mod, "is_review_day", return_value=weekly):
+                cap = self._run_capture(settings, role)
+                self.assertIn("WEEKLY STRATEGY REVIEW" if weekly else "Tonight's run", cap["prompt"])
+                self.assertIn("do NOT call check_inbox", cap["prompt"])
+                self.assertIn("do NOT call check_inbox", cap["system_prompt"])
+
+    def test_weekly_review_uses_enabled_inbox(self):
+        settings = Settings(claude_oauth_token="abo", smtp_user="test@example.org", smtp_password="test",
+                            imap_user="test@example.org", imap_password="test")
+        with mock.patch.object(engine.goals_mod, "is_review_day", return_value=True):
+            cap = self._run_capture(settings, {"slug": "nightshift/monnstr"})
+        self.assertIn("WEEKLY STRATEGY REVIEW", cap["prompt"])
+        self.assertIn("check_inbox + get_budget_status", cap["prompt"])
 
     def test_waiting_questions_inject_warning_and_cap_turns(self):
         settings = Settings(claude_oauth_token="abo")

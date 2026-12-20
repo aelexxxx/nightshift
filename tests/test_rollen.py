@@ -362,9 +362,10 @@ class RoleRunTest(unittest.TestCase):
 
     def test_night_run_sends_learned_to_role(self):
         z = FakeZander()
-        meta, seen = self._run(z, "nacht", reflection={"grade": 7, "overrides_md": "- Kürzer berichten"})
+        with mock.patch.object(engine.goals_mod, "is_review_day", return_value=False):
+            meta, seen = self._run(z, "nacht", reflection={"grade": 7, "overrides_md": "- Kürzer berichten"})
         self.assertEqual(meta["modus"], "nacht")
-        self.assertTrue(seen[0]["prompt"].startswith("Tonight's run") or "Weekly" in seen[0]["prompt"])
+        self.assertTrue(seen[0]["prompt"].startswith("Tonight's run"))
         self.assertEqual(seen[0]["max_turns"], 30)                    # aus der Rolle
         self.assertEqual(z.of("gelernt"), [("gelernt", "- Kürzer berichten")])
         self.assertTrue((self.company / "journal" / f"{date.today().isoformat()}.md").exists())
