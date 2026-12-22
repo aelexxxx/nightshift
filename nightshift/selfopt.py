@@ -78,6 +78,12 @@ Grade tonight's run and produce the JSON object described in your instructions."
         model = os.environ.get("NIGHTSHIFT_REFLECT_MODEL", "") or company.model or settings.model
         if env:
             model = settings.fallback_model
+    if not kimi and not settings.allow_paid_models:
+        if not settings.subscription:
+            return {}
+        env = settings.abo_env()
+        if not (model.startswith("claude-") or model in ("sonnet", "opus", "haiku")):
+            model = settings.model
     options = ClaudeAgentOptions(
         system_prompt=system,
         model=model,

@@ -461,6 +461,17 @@ class HandoverTest(RoleRunTest):
         self.assertEqual([c[2] for c in z.of("report")], ["uebersprungen"])
         self.assertIn("angehalten", z.of("task_done")[0][2].lower())
 
+    def test_abo_refuses_metered_roles_before_claim(self):
+        for executor in ("openrouter", "kimi", "claude"):
+            z = FakeZander(tasks=[{"id": 9, "directive": "test", "modus": "sofort"}],
+                           role={**ROLE, "ausfuehrer": executor})
+            meta, seen = self._run(z, "auftrag", settings=Settings(
+                claude_oauth_token="" if executor == "claude" else "abo", anthropic_api_key="api",
+                kimi_api_token="api", openrouter_api_key="api", openrouter_model="moonshotai/kimi"))
+            self.assertIn("skipped", meta)
+            self.assertEqual(seen, [])
+            self.assertFalse(z.of("start_run") or z.of("claim_tasks"))
+
     def test_continuation_and_kimi_executor(self):
         from nightshift.zander_client import tasks_block
         block = tasks_block([{"id": 5, "directive": "Belege", "arbeitsstand": "## Plan\n- Quellen gelesen", "versuche": 1}])
@@ -468,12 +479,12 @@ class HandoverTest(RoleRunTest):
         self.assertIn("    - Quellen gelesen", block)
         self.assertIn("stand_schreiben", block)
         z = FakeZander(tasks=[{"id": 5, "directive": "x", "modus": "sofort"}], role={**ROLE, "ausfuehrer": "kimi"})
-        _, seen = self._run(z, "auftrag", settings=Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi",
+        _, seen = self._run(z, "auftrag", settings=Settings(allow_paid_models=True, claude_oauth_token="abo", kimi_api_token="sk-kimi",
                                                             model="claude-sonnet-5-5"))
         self.assertEqual(seen[0]["model"], "kimi-k3.1-pro")
         z = FakeZander(tasks=[{"id": 6, "directive": "x", "modus": "sofort"}],
                        role={**ROLE, "ausfuehrer": "openrouter", "modell": "moonshotai/kimi-k3.1"})
-        _, seen = self._run(z, "auftrag", settings=Settings(claude_oauth_token="abo", openrouter_api_key="sk-or-x",
+        _, seen = self._run(z, "auftrag", settings=Settings(allow_paid_models=True, claude_oauth_token="abo", openrouter_api_key="sk-or-x",
                                                             model="claude-sonnet-5-5"))
         self.assertEqual(seen[0]["model"], "moonshotai/kimi-k3.1")
 

@@ -55,16 +55,24 @@ class Settings:
     github_user: str = ""
 
     run_at: str = "02:00"
+    allow_paid_models: bool = False
+
+    def abo_env(self) -> dict:
+        """Das SDK erbt die Umgebung. Ein vorhandener API-Schlüssel darf OAuth nicht überstimmen."""
+        if self.allow_paid_models:
+            return {}
+        return {**{k: "" for k in MODEL_API_ENV}, "CLAUDE_CODE_OAUTH_TOKEN": self.claude_oauth_token,
+                "ANTHROPIC_BASE_URL": "https://api.anthropic.com"}
 
     @property
     def subscription(self) -> bool:
         """Claude-Abo (OAuth-Token) ohne API-Schlüssel: Kosten sind nur ein Gegenwert, kein Geld."""
-        return bool(self.claude_oauth_token and not self.anthropic_api_key)
+        return bool(self.claude_oauth_token and (not self.allow_paid_models or not self.anthropic_api_key))
 
     @property
     def fallback_ready(self) -> bool:
         """Kimi-Schlüssel da: bei erreichtem Claude-Limit läuft die Nacht über Kimi weiter."""
-        return bool(self.kimi_api_token and self.fallback_model)
+        return bool(self.allow_paid_models and self.kimi_api_token and self.fallback_model)
 
     def fallback_env(self) -> dict:
         """Umgebung für den Agent-SDK-Prozess, die ihn statt an Claude an Kimi (Moonshot) schickt."""
@@ -76,7 +84,7 @@ class Settings:
 
     @property
     def openrouter_ready(self) -> bool:
-        return bool(self.openrouter_api_key)
+        return bool(self.allow_paid_models and self.openrouter_api_key)
 
     def openrouter_env(self, model: str) -> dict:
         """Umgebung für den Agent-SDK-Prozess über OpenRouter (https://openrouter.ai/api, Anthropic-Format)."""
@@ -87,8 +95,10 @@ class Settings:
 
     @property
     def has_model_auth(self) -> bool:
-        return bool(self.anthropic_api_key or self.claude_oauth_token
-                    or self.kimi_api_token)
+        if self.subscription or (self.allow_paid_models and (self.anthropic_api_key or self.fallback_ready)):
+            return True
+        from . import kimi_cli
+        return kimi_cli.ready()[0]
 
     @property
     def email_configured(self) -> bool:
@@ -109,6 +119,11 @@ class Settings:
 
 
 # Schlüssel enthalten nie Leerraum; beim Kopieren aus einem umgebrochenen Terminal rutschen aber Zeilenumbrüche hinein
+MODEL_API_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "KIMI_API_TOKEN",
+                 "KIMI_API_KEY", "KIMI_BASE_URL", "KIMI_CODE_API_KEY", "KIMI_CODE_BASE_URL",
+                 "MOONSHOT_API_KEY", "MOONSHOT_BASE_URL", "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL",
+                 "OPENAI_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                 "CLAUDE_CODE_USE_FOUNDRY")
 SECRET_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "KIMI_API_TOKEN", "ZANDER_TOKEN", "GITHUB_TOKEN",
                "OPENROUTER_API_KEY")
 
@@ -127,6 +142,8 @@ def load_settings() -> Settings:
     clean_secrets()
     e = os.environ.get
     return Settings(
+        allow_paid_models=(e("NIGHTSHIFT_ALLOW_PAID_MODELS") == "1"
+                           and not e("ZANDER_URL") and not e("ZANDER_TOKEN")),
         anthropic_api_key=e("ANTHROPIC_API_KEY", ""),
         claude_oauth_token=e("CLAUDE_CODE_OAUTH_TOKEN", ""),
         kimi_api_token=e("KIMI_API_TOKEN", ""),

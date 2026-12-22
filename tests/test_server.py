@@ -66,14 +66,14 @@ class LimitDetectionTest(unittest.TestCase):
 
 class SettingsTest(unittest.TestCase):
     def test_fallback_env_and_subscription(self):
-        s = Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi")
+        s = Settings(allow_paid_models=True, claude_oauth_token="abo", kimi_api_token="sk-kimi")
         self.assertTrue(s.subscription and s.fallback_ready)
         env = s.fallback_env()
         self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://api.moonshot.ai/anthropic")
         self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "sk-kimi")
         self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "")
         self.assertEqual(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "kimi-k3.1-pro")
-        self.assertFalse(Settings(anthropic_api_key="k", claude_oauth_token="abo").subscription)
+        self.assertFalse(Settings(allow_paid_models=True, anthropic_api_key="k", claude_oauth_token="abo").subscription)
 
     def test_zander_mcp_from_env(self):
         with mock.patch.dict(os.environ, {"ZANDER_URL": "https://zander.example/", "ZANDER_TOKEN": "t" * 40}):
@@ -141,7 +141,7 @@ class FallbackRunTest(unittest.TestCase):
         return meta, calls
 
     def test_subscription_limit_falls_back_to_kimi(self):
-        settings = Settings(claude_oauth_token="abo", kimi_api_token="sk-kimi", model="claude-sonnet-5-5")
+        settings = Settings(allow_paid_models=True, claude_oauth_token="abo", kimi_api_token="sk-kimi", model="claude-sonnet-5-5")
         sessions = [
             [AssistantMessage([TextBlock("Plane die Nacht")]), RateLimitEvent(RateLimitInfo("rejected", "five_hour")),
              ResultMessage(result="", total_cost_usd=1.5, is_error=True, api_error_status=429)],
@@ -163,6 +163,45 @@ class FallbackRunTest(unittest.TestCase):
         self.assertEqual(meta["zugang"], "abo")
         self.assertEqual(meta["cost_usd"], 0.0)
         self.assertEqual(meta["gegenwert_usd"], 3.0)
+
+    def test_abo_stops_at_limit_despite_old_keys(self):
+        settings = Settings(claude_oauth_token="abo", anthropic_api_key="api", kimi_api_token="old",
+                            openrouter_api_key="old", openrouter_model="moonshotai/kimi")
+        self.assertTrue(settings.subscription)
+        self.assertFalse(settings.fallback_ready or settings.openrouter_ready)
+        with self.assertRaises(RuntimeError):
+            self._run(settings, [[RateLimitEvent(RateLimitInfo("rejected", "seven_day"))]])
+        _, calls = self._run(settings, [[ResultMessage(result="ok", total_cost_usd=1.2)]])
+        env = calls[0]["env"]
+        self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "abo")
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://api.anthropic.com")
+        for key in ("OPENROUTER_API_KEY", "KIMI_API_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
+            self.assertEqual(env[key], "")
+
+    def test_server_forbids_paid_opt_in_with_zander(self):
+        from nightshift import config
+        with mock.patch.object(config, "load_dotenv"), mock.patch.dict(os.environ, {
+                "ZANDER_URL": "https://example.test", "NIGHTSHIFT_ALLOW_PAID_MODELS": "1",
+                "OPENROUTER_API_KEY": "old"}, clear=True):
+            self.assertFalse(config.load_settings().allow_paid_models)
+
+    def test_reflection_uses_same_subscription(self):
+        from nightshift.config import load_company
+        journal = self.company / "journal" / "today.md"
+        seen = []
+
+        async def fake_query(prompt, options):
+            seen.append(options.env)
+            yield ResultMessage(result="{}")
+
+        with mock.patch.object(engine.selfopt, "query", fake_query):
+            for oauth in ("", "abo"):
+                settings = Settings(claude_oauth_token=oauth, anthropic_api_key="old", kimi_api_token="old")
+                asyncio.run(engine.selfopt.reflect(settings, load_company(self.company), journal,
+                                                   env={"ANTHROPIC_AUTH_TOKEN": "old"}))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0]["CLAUDE_CODE_OAUTH_TOKEN"], "abo")
+        self.assertEqual(seen[0]["ANTHROPIC_AUTH_TOKEN"], "")
 
     def test_limit_without_fallback_fails_loudly(self):
         settings = Settings(claude_oauth_token="abo", model="claude-sonnet-5-5")
