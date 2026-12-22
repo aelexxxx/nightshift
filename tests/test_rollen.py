@@ -283,9 +283,25 @@ class RoleRunTest(unittest.TestCase):
         self.assertEqual(z.of("gelernt"), [])                         # Reflexion nur nachts
         self.assertTrue(z.of("spiegel"))
         self.assertEqual(z.of("artefakte"), [("artefakte", 7, ["workspace/SPEC.md", "workspace/zwischenstand.md"])])
-        goals = z.of("ziele")[0][1]                                   # Rolle ohne Ziele: goals.yaml vorschlagen
-        self.assertEqual([g["messgroesse"] for g in goals["ziele"]], ["signups", "revenue_usd"])
-        self.assertEqual(goals["nordstern"], "First paying customer")
+        self.assertEqual(z.of("ziele"), [])
+        self.assertNotIn("First paying customer", run["system"])
+
+    def test_expired_template_and_current_local_goals(self):
+        source = self.company / "goals.yaml"
+        source.write_text("north_star: First paying customer\ngoals:\n"
+                          "  - {metric: signups, target: 50, by: 2000-10-01}\n"
+                          "  - {metric: revenue_usd, target: 100, by: 2000-11-01}\n", encoding="utf-8")
+        z = FakeZander(tasks=[{"id": 5, "directive": "Stand prüfen", "modus": "sofort"}])
+        _, seen = self._run(z, "auftrag")
+        self.assertNotIn("First paying customer", seen[0]["system"])
+        self.assertEqual(z.of("ziele"), [])
+        source.write_text("north_star: Lernen\ngoals:\n"
+                          "  - {metric: alt, target: 2, by: 2000-01-01}\n"
+                          f"  - {{metric: notizen, target: 5, by: {date.today()}}}\n", encoding="utf-8")
+        _, seen = self._run(z, "auftrag")
+        self.assertNotIn("alt: NO DATA", seen[0]["system"])
+        self.assertEqual(z.of("ziele")[0][1], {"nordstern": "Lernen", "ziele": [
+            {"titel": "notizen", "messgroesse": "notizen", "zielwert": "5", "bis": str(date.today())}]})
 
     def test_own_question_is_closed_with_the_decision(self):
         """N1: Ein Auftrag mit art = "frage" endet mit der Entscheidung, die übrigen mit dem Bericht des Laufs."""
@@ -310,11 +326,13 @@ class RoleRunTest(unittest.TestCase):
         self.assertIn("entscheidungen", z.struktur)
 
     def test_goals_from_zander_reach_the_prompt(self):
+        (self.company / "goals.yaml").write_text("north_star: Lokaler Nordstern\n", encoding="utf-8")
         role = {**ROLE, "ziele": [{"titel": "Fünf Vorschläge", "messgroesse": "vorschlaege", "zielwert": "5",
-                                   "aktuell": 3, "fortschritt": 60}]}
+                                   "aktuell": 3, "fortschritt": 60, "zeitraum": "2027-01-15"}]}
         z = FakeZander(tasks=[{"id": 9, "directive": "x", "modus": "sofort"}], role=role)
         _, seen = self._run(z, "auftrag")
-        self.assertIn("Fünf Vorschläge (KPI `vorschlaege`: 3 of 5) — 60 %", seen[0]["system"])
+        self.assertIn("Fünf Vorschläge (KPI `vorschlaege`: 3 of 5) — 60 % · 2027-01-15", seen[0]["system"])
+        self.assertNotIn("Lokaler Nordstern", seen[0]["system"])
         self.assertEqual(z.of("ziele"), [])                           # Ziele kommen schon aus Zander
 
         # das Journal blockiert den Nachtlauf nicht

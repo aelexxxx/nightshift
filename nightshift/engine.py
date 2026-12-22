@@ -217,7 +217,7 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: d
 """
 
     skills = index_block(load_role_skills(company, role))
-    goals = goals_mod.goals_block(company)
+    goals = goals_mod.goals_block(company, role=role)
     overrides = ""
     if role and str(role.get("anweisung") or "").strip():
         # Die Rolle aus Zander trägt Auftrag, Arbeitsweise und Gelerntes; lokale Overrides nur ohne Zander
@@ -573,11 +573,11 @@ async def run_night(company_path: Path, settings: Settings,
     if on_demand:
         reflection = {}
     elif used_kimi_cli:
-        reflection = await selfopt.reflect(settings, company, journal_file, kimi=True)
+        reflection = await selfopt.reflect(settings, company, journal_file, kimi=True, role=role)
     elif start_env.get("ANTHROPIC_BASE_URL") and reflect_env is None:
-        reflection = await selfopt.reflect(settings, company, journal_file, env=start_env, model=start_model)
+        reflection = await selfopt.reflect(settings, company, journal_file, env=start_env, model=start_model, role=role)
     else:
-        reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env)
+        reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env, role=role)
     if zander and role is not None and str(reflection.get("overrides_md") or "").strip():
         zander.gelernt(str(reflection["overrides_md"]))
 
@@ -625,7 +625,9 @@ async def run_night(company_path: Path, settings: Settings,
         if uploads:
             zander.artefakte(run_id, uploads)
         if role is not None and not role.get("ziele"):
-            zander.ziele(rollen.goals_payload(goals_mod.load_goals(company)))
+            local = goals_mod.active_goals(goals_mod.load_goals(company))
+            if local:
+                zander.ziele(rollen.goals_payload(local))
         rollen.mirror(zander, company)
         zander.heartbeat("bereit", current_task="")
     return run_meta

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 from claude_agent_sdk import ClaudeAgentOptions, query
@@ -43,7 +44,7 @@ def _extract_json(text: str) -> dict:
 
 
 async def reflect(settings: Settings, company: Company, journal_file: Path, env: dict | None = None,
-                  model: str | None = None, kimi: bool = False) -> dict:
+                  model: str | None = None, kimi: bool = False, role: dict | None = None) -> dict:
     """Run the reflection pass. Returns {} on any failure — never blocks the run.
 
     `env`: lief die Nacht über den Kimi-Rückfall, läuft die Reflexion dort auch (Settings.fallback_env)."""
@@ -53,9 +54,10 @@ async def reflect(settings: Settings, company: Company, journal_file: Path, env:
     lessons = _tail(company.memory / "LESSONS.md", 4000)
 
     from . import goals as goals_mod
-    goals_text = goals_mod.goals_block(company)
+    goals_text = goals_mod.goals_block(company, role=role)
 
     prompt = f"""Company: {company.name}
+Today: {date.today().isoformat()}
 Mission: {company.mission}
 {goals_text}
 ## Tonight's journal

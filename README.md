@@ -114,9 +114,15 @@ You don't manage this system with to-dos — you hand it measurable targets in
 north_star: "First paying customer"
 review_day: sunday
 goals:
-  - { metric: signups,     target: 50,  by: 2026-10-01 }
-  - { metric: revenue_usd, target: 100, by: 2026-11-01 }
+  - { metric: signups,     target: 50 }
+  - { metric: revenue_usd, target: 100 }
 ```
+
+The template starts without targets or KPIs. Add an optional `by: YYYY-MM-DD`
+using a real deadline. A local goal is current through that date. Once all
+dated goals in a batch have expired and none remain, the north star alone
+is not proposed. Confirmed Zander goals take precedence over local goals
+both during work and when reviewing the run.
 
 Every nightly run sees live progress (computed from kpis.csv) and must move
 the most lagging goal or instrument it. On `review_day` the run switches to a
