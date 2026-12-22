@@ -128,12 +128,38 @@ class RenderUnitTest(unittest.TestCase):
                 with video_render._render_lock(self.root):
                     pass
 
+    def test_videotoolbox_ungueltige_bildrate_trotz_exit_null(self):
+        ziel = self.root / "render.mp4"
+        args = ["ffmpeg", "-c:v", "h264_videotoolbox", "-c:a", "aac", str(ziel)]
+        for zweites in (None, video_render.RenderFehler("Ersatz fehlerhaft")):
+            with (self.subTest(ersatz=zweites), mock.patch.object(video_render, "_prozess") as lauf,
+                  mock.patch.object(video_render, "_pruefe_ausgabe",
+                                    side_effect=[video_render.RenderFehler("Bildrate"), zweites]) as pruefung):
+                daten = (args, ziel, "h264_videotoolbox", time.monotonic() + 30, gueltiger_plan(), 3.0)
+                if zweites:
+                    with self.assertRaisesRegex(video_render.RenderFehler, "Ersatz fehlerhaft"):
+                        video_render._render_mit_fallback(*daten)
+                else:
+                    self.assertEqual(video_render._render_mit_fallback(*daten)[0], "libx264")
+                self.assertEqual(lauf.call_count, 2)
+                self.assertIn("libx264", lauf.call_args.args[0])
+                self.assertEqual(pruefung.call_count, 2)
+
+    def test_abgelaufenes_renderbudget_startet_keinen_prozess(self):
+        with mock.patch.object(video_render, "_prozess") as lauf:
+            with self.assertRaisesRegex(video_render.RenderFehler, "Zeitlimit"):
+                video_render._render_mit_fallback([], self.root / "render.mp4", "h264_videotoolbox",
+                                                  time.monotonic() - 1, gueltiger_plan(), 3.0)
+            lauf.assert_not_called()
+
     def test_videotoolbox_fehler_faellt_auf_libx264_zurueck(self):
         ziel = self.root / "clip.mp4"
         args = ["ffmpeg", "-c:v", "h264_videotoolbox", "-b:v", "5M", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", str(ziel)]
-        with mock.patch.object(video_render, "_prozess", side_effect=[video_render.RenderFehler("GPU"), {"ok": 1}]) as run:
-            encoder, result = video_render._render_mit_fallback(args, ziel, "h264_videotoolbox", time.monotonic() + 30)
+        with (mock.patch.object(video_render, "_prozess", side_effect=[video_render.RenderFehler("GPU"), {"ok": 1}]) as run,
+              mock.patch.object(video_render, "_pruefe_ausgabe")):
+            encoder, result = video_render._render_mit_fallback(
+                args, ziel, "h264_videotoolbox", time.monotonic() + 30, gueltiger_plan(), 3.0)
         self.assertEqual(encoder, "libx264")
         self.assertEqual(result, {"ok": 1})
         fallback = run.call_args_list[1].args[0]

@@ -406,18 +406,28 @@ def _prozess(args: list[str], timeout_s: float) -> dict:
     return {"prozess_s": time.monotonic() - started, "max_rss_kb": rss_kb}
 
 
-def _render_mit_fallback(args: list[str], ziel: Path, encoder: str, deadline: float) -> tuple[str, dict]:
+def _render_mit_fallback(args: list[str], ziel: Path, encoder: str, deadline: float,
+                         plan: dict, dauer: float) -> tuple[str, dict]:
+    def rendern(befehl: list[str]) -> dict:
+        rest = deadline - time.monotonic()
+        if rest <= 0:
+            raise RenderFehler("Zeitlimit für den Videoschnitt überschritten")
+        daten = _prozess(befehl, rest)
+        # VideoToolbox kann trotz Exit 0 eine falsche Bildrate liefern. Auch den Ersatz prüfen.
+        _pruefe_ausgabe(ziel, plan, dauer)
+        return daten
+
     try:
-        return encoder, _prozess(args, deadline - time.monotonic())
+        return encoder, rendern(args)
     except RenderFehler:
-        if encoder != "h264_videotoolbox":
+        if encoder != "h264_videotoolbox" or time.monotonic() >= deadline:
             raise
         ziel.unlink(missing_ok=True)
         fallback = list(args)
         codec = fallback.index("-c:v")
         audio = fallback.index("-c:a", codec)
         fallback[codec:audio] = _encoder_argumente("libx264")
-        return "libx264", _prozess(fallback, deadline - time.monotonic())
+        return "libx264", rendern(fallback)
 
 
 def _mp4_faststart(path: Path) -> bool:
@@ -554,8 +564,7 @@ def rendere_schnittplan(plan_pfad: str | Path, *, arbeitsordner: str | Path | No
                     "-threads", "2", *_encoder_argumente(encoder), "-c:a", "aac", "-ar", "48000",
                     "-movflags", "+faststart", str(ziel)]
         deadline = started + timeout_s
-        encoder, prozess = _render_mit_fallback(command, ziel, encoder, deadline)
-        _pruefe_ausgabe(ziel, plan, total)
+        encoder, prozess = _render_mit_fallback(command, ziel, encoder, deadline, plan, total)
         preview = ziel.with_suffix(".jpg")
         hook_s = min(1.0, float(plan["clips"][0]["dauer_s"]) / 2)
         preview_cmd = [shutil.which("ffmpeg") or "ffmpeg", "-y", "-v", "error", "-ss", f"{hook_s:.3f}",
