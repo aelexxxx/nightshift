@@ -195,7 +195,8 @@ async def _run_once(full: str, *, kimi: str, cwd: Path, zander_mcp: dict | None,
         args += ["-m", model]
     proc_env = {**os.environ, **(env or {}), **mcp_env, "KIMI_CODE_TRUST_WORKSPACE": "1",
                 "KIMI_CODE_HOME": str(home())}
-    for key in ("GITHUB_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+    from .config import MODEL_API_ENV
+    for key in ("GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", *MODEL_API_ENV):
         proc_env.pop(key, None)                    # nichts davon gehört in Kimis Shell
     proc = await asyncio.create_subprocess_exec(*args, cwd=str(cwd), env=proc_env, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE, limit=4 * 1024 * 1024)

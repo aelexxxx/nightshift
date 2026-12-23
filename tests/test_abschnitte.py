@@ -71,7 +71,7 @@ class GitTest(unittest.TestCase):
         patch = mock.patch.object(code_tools, "repo_url", return_value=str(self.remote))
         patch.start()
         self.addCleanup(patch.stop)
-        self.settings = Settings(github_token="test")
+        self.settings = Settings(allow_paid_models=True, github_token="test")
         self.a = abschnitte.aus_auftrag(TASK)
         self.dest = self.company / self.a.ordner
 
@@ -153,7 +153,7 @@ class LaufTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.company = Path(tmp.name) / "entwickler"
         shutil.copytree(TEMPLATE_DIR, self.company)
-        self.settings = Settings(github_token="test")
+        self.settings = Settings(allow_paid_models=True, github_token="test")
         self.z = mock.Mock(spec=ZanderClient)
         self.z.heartbeat.return_value = {"paused": False}
         self.z.rolle.return_value = ROLE

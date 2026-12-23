@@ -50,25 +50,32 @@ def offene_fragen_block(role: dict | None, *, hat_arbeit: bool = False) -> tuple
 
 
 def role_block(role: dict | None) -> str:
-    """Abschnitt für den Systemprompt: die Anweisung der Rolle aus Zander (von Alex, gilt vor lokalen Overrides),
-    dazu die Ziele aus Zander mit Fortschritt."""
+    """Anweisung der Rolle aus Zander (von Alex, gilt vor lokalen Overrides)."""
     if not role or not str(role.get("anweisung") or "").strip():
         return ""
     who = ", ".join(z.get("titel", "") for z in role.get("zustaendig") or [] if z.get("titel"))
-    goals = [g for g in role.get("ziele") or [] if isinstance(g, dict) and g.get("titel")]
-    goal_text = ""
-    if goals:
-        lines = []
-        for g in goals:
-            progress = f" — {g['fortschritt']} %" if g.get("fortschritt") is not None else ""
-            metric = (f" (KPI `{g['messgroesse']}`: {g.get('aktuell') if g.get('aktuell') is not None else '–'} of "
-                      f"{g.get('zielwert') or '?'})") if g.get("messgroesse") else ""
-            lines.append(f"- {g['titel']}{metric}{progress}")
-        goal_text = ("\n### Goals set in Zander (log the KPIs named here with log_kpi and in kennzahlen)\n"
-                     + "\n".join(lines) + "\n")
     return ("\n## Your role in the owner's organisation (from Zander — follow this; it overrides local overrides)\n\n"
             + (f"Responsible for: {who}\n\n" if who else "")
-            + str(role["anweisung"]).strip() + "\n" + goal_text)
+            + str(role["anweisung"]).strip() + "\n")
+
+
+def role_goals(role: dict) -> str:
+    """Bestätigte Ziele samt Zeitraum und aktuellem Fortschritt."""
+    lines = []
+    for g in role.get("ziele") or []:
+        if not isinstance(g, dict) or not g.get("titel"):
+            continue
+        progress = f" — {g['fortschritt']} %" if g.get("fortschritt") is not None else ""
+        metric = (f" (KPI `{g['messgroesse']}`: {g.get('aktuell') if g.get('aktuell') is not None else '–'} of "
+                  f"{g.get('zielwert') or '?'})") if g.get("messgroesse") else ""
+        period = f" · {g['zeitraum']}" if g.get("zeitraum") else ""
+        if g.get("frist_abgelaufen"):
+            period += " (deadline passed, do not assume a new date)"
+        lines.append(f"- {g['titel']}{metric}{progress}{period}")
+    if not lines:
+        return ""
+    return ("\n### Goals set in Zander (log the KPIs named here with log_kpi and in kennzahlen)\n"
+            + "\n".join(lines) + "\n")
 
 
 def merge_subagents(base: dict, role: dict | None, factory) -> dict:

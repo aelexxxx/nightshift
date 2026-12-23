@@ -29,6 +29,7 @@ entry = cfg["mcpServers"]["zander"]
 assert "Authorization" not in json.dumps(cfg), "Schlüssel in der Datei"
 assert os.environ.get(entry["bearerTokenEnvVar"]) == "geheim", "Schlüssel fehlt in der Umgebung"
 assert "GITHUB_TOKEN" not in os.environ
+assert "OPENROUTER_API_KEY" not in os.environ and "KIMI_API_KEY" not in os.environ
 assert args[0] == "-p" and "Your role" in args[1] and "--output-format" in args
 if "LIMIT" in args[1]:
     sys.stderr.write("Error: usage limit reached (429)\\n")
@@ -70,7 +71,7 @@ class KimiCliTest(unittest.TestCase):
         self.cwd = self.tmp / "firma"
         self.cwd.mkdir()
         self.env = mock.patch.dict(os.environ, {"KIMI_CLI": str(self.bin), "KIMI_CODE_HOME": str(self.home),
-                                                "GITHUB_TOKEN": "ghp_nie"})
+                                                "OPENROUTER_API_KEY": "old", "KIMI_API_KEY": "old", "GITHUB_TOKEN": "ghp_nie"})
         self.env.start()
 
     def tearDown(self):

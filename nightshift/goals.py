@@ -28,6 +28,25 @@ def load_goals(company: Company) -> dict:
         return {}
 
 
+def active_goals(data: dict, today: date | None = None) -> dict:
+    """Keep local goals through their due date. Never revive a stale batch as a north star alone."""
+    today = today or date.today()
+    items = data.get("goals") or []
+    active = []
+    for goal in items:
+        if not isinstance(goal, dict):
+            continue
+        try:
+            if date.fromisoformat(str(goal.get("by") or "").strip()) < today:
+                continue
+        except ValueError:
+            pass  # No explicit calendar day. Zander also understands periods such as Q1 2027.
+        active.append(goal)
+    if not active and (items or not data.get("north_star")):
+        return {}
+    return {**data, "goals": active}
+
+
 def latest_kpis(company: Company) -> dict[str, tuple[float, str]]:
     """Latest logged value per KPI name: {name: (value, date)}."""
     f = company.path / "kpis.csv"
@@ -73,9 +92,13 @@ def _progress_line(goal: dict, kpis: dict[str, tuple[float, str]]) -> str:
     return f"- {metric}: NO DATA YET / {target}{deadline} — instrument this first"
 
 
-def goals_block(company: Company) -> str:
+def goals_block(company: Company, *, role: dict | None = None) -> str:
     """Markdown block for the system prompt and the reflection pass."""
-    goals = load_goals(company)
+    if role and role.get("ziele"):
+        from .rollen import role_goals
+
+        return role_goals(role)
+    goals = active_goals(load_goals(company))
     if not goals:
         return ""
     kpis = latest_kpis(company)

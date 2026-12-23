@@ -70,18 +70,18 @@ New companies start with `autonomy: draft`: review `outbox/pending/` each
 morning and switch to `full` in company.yaml (or from Zander) once you trust its
 taste.
 
-### Model auth (pick one)
+### Subscription access
 
-- **API key** (pay per token): set `ANTHROPIC_API_KEY`.
-- **Claude Pro/Max subscription** (no extra cost): run `claude setup-token`
-  once (requires the Claude Code CLI), put the result in
-  `CLAUDE_CODE_OAUTH_TOKEN`.
+For Claude, run `claude setup-token` and provide `CLAUDE_CODE_OAUTH_TOKEN`.
+For a `kimi-abo` role, sign in with `kimi login` in the Nightshift container.
+If Kimi Code reaches a limit, an available Claude subscription can continue the run.
+Without a subscription, Nightshift stops before claiming work or records a handover at the limit.
 
-**Fallback when the subscription runs dry:** with `CLAUDE_CODE_OAUTH_TOKEN` plus `KIMI_API_TOKEN`, a night that
-hits the Claude usage limit (rate-limit event, `rate_limit`/`billing_error`, HTTP 429) is continued on Kimi through
-Moonshot's Anthropic-compatible endpoint (`KIMI_ANTHROPIC_BASE_URL`, model `NIGHTSHIFT_FALLBACK_MODEL`, default
-`kimi-k3.1-pro`). The second attempt is told to resume from STATE.md and today's journal. Subscription runs only
-record a cost *equivalent*; just API and Kimi spend counts against `monthly_budget_usd`.
+A Zander deployment ignores pay-per-token providers even when their keys remain configured.
+Change legacy `openrouter` and `kimi` roles to `claude` or `kimi-abo`.
+Only standalone installations without `ZANDER_URL` and `ZANDER_TOKEN` can opt in to metered
+routes via `NIGHTSHIFT_ALLOW_PAID_MODELS=1`. That opt-in also enables the previous Moonshot
+fallback when configured. Subscription usage is recorded as a cost equivalent.
 
 ### Channel credentials (all optional — unconfigured channels are disabled)
 
@@ -114,9 +114,15 @@ You don't manage this system with to-dos — you hand it measurable targets in
 north_star: "First paying customer"
 review_day: sunday
 goals:
-  - { metric: signups,     target: 50,  by: 2026-10-01 }
-  - { metric: revenue_usd, target: 100, by: 2026-11-01 }
+  - { metric: signups,     target: 50 }
+  - { metric: revenue_usd, target: 100 }
 ```
+
+The template starts without targets or KPIs. Add an optional `by: YYYY-MM-DD`
+using a real deadline. A local goal is current through that date. Once all
+dated goals in a batch have expired and none remain, the north star alone
+is not proposed. Confirmed Zander goals take precedence over local goals
+both during work and when reviewing the run.
 
 Every nightly run sees live progress (computed from kpis.csv) and must move
 the most lagging goal or instrument it. On `review_day` the run switches to a
@@ -335,7 +341,7 @@ The repo ships a `Dockerfile`: Python 3.12, git, Node.js, a non-root user (the A
 
 In Coolify: new application from this repo, build pack *Dockerfile*, **no domain** (nothing listens), healthcheck
 off, **persistent storage `/data`**. Environment: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`),
-`KIMI_API_TOKEN`, `NIGHTSHIFT_MODEL`, `NIGHTSHIFT_RUN_AT`, `ZANDER_URL`, `ZANDER_TOKEN`, `ZANDER_AGENT=nightshift`.
+`NIGHTSHIFT_MODEL`, `NIGHTSHIFT_RUN_AT`, `ZANDER_URL`, `ZANDER_TOKEN`, `ZANDER_AGENT=nightshift`.
 With `ZANDER_URL`/`ZANDER_TOKEN` set, Zander's MCP server is added automatically (no `mcp.json` with a key needed).
 A supervised first night: Coolify → Terminal → `nightshift run <slug>`.
 

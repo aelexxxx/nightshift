@@ -153,10 +153,11 @@ def _kimi_abo_fallback(settings: Settings, company: Company, role: dict | None, 
         fb_env = {**env, **settings.fallback_env()}
         return ("kimi", dataclasses.replace(options, model=settings.fallback_model, env=fb_env),
                 settings.fallback_env(), f"{settings.fallback_model} (Kimi-API)")
-    if settings.subscription or settings.anthropic_api_key:
+    if settings.subscription or (settings.allow_paid_models and settings.anthropic_api_key):
         model = company.model if str(company.model or "").startswith("claude-") else settings.model
         access = "abo" if settings.subscription else "api"
-        return (access, dataclasses.replace(options, model=model, env=dict(env)), None, f"{model} (Claude-{access})")
+        return (access, dataclasses.replace(options, model=model, env={**env, **settings.abo_env()}),
+                None, f"{model} (Claude-{access})")
     or_model = str(settings.openrouter_model or "")
     if not or_model and role and "/" in str(role.get("modell") or ""):
         or_model = str(role["modell"])
@@ -217,7 +218,7 @@ def _system_prompt(settings: Settings, company: Company, ledger: Ledger, role: d
 """
 
     skills = index_block(load_role_skills(company, role))
-    goals = goals_mod.goals_block(company)
+    goals = goals_mod.goals_block(company, role=role)
     overrides = ""
     if role and str(role.get("anweisung") or "").strip():
         # Die Rolle aus Zander trägt Auftrag, Arbeitsweise und Gelerntes; lokale Overrides nur ohne Zander
@@ -310,6 +311,16 @@ async def run_night(company_path: Path, settings: Settings,
     if on_demand:
         company.max_turns = min(company.max_turns, AUFTRAG_MAX_TURNS)
     use_kimi_cli = role is not None and role.get("ausfuehrer") == "kimi-abo"
+    if not settings.allow_paid_models and not use_kimi_cli:
+        why = ""
+        if (role or {}).get("ausfuehrer") in ("openrouter", "kimi"):
+            why = "API-Rolle gesperrt. Bitte Claude oder Kimi Code (Abo) wählen."
+        elif not settings.subscription:
+            why = "Claude-Abo nicht angemeldet. Der Auftrag bleibt offen."
+        if why:
+            if zander:
+                zander.heartbeat("fehler", current_task=why)
+            return {"skipped": f"{company.slug}: {why}"}
     if use_kimi_cli:
         ok, why = kimi_cli.ready()
         if not ok:
@@ -339,7 +350,7 @@ async def run_night(company_path: Path, settings: Settings,
     if code_enabled(settings, role):
         env.pop("GITHUB_TOKEN", None)   # Code nur über die Werkzeuge mit Leitplanken, nie mit dem Token in Bash
     # Ausführer der Rolle: „kimi“ arbeitet von Anfang an über den Kimi-Zugang (statt nur als Rückfall)
-    start_env = dict(env)
+    start_env = {**env, **settings.abo_env()}
     start_model = company.model or settings.model
     if role is not None and role.get("ausfuehrer") == "kimi" and settings.fallback_ready:
         start_env.update(settings.fallback_env())
@@ -573,11 +584,11 @@ async def run_night(company_path: Path, settings: Settings,
     if on_demand:
         reflection = {}
     elif used_kimi_cli:
-        reflection = await selfopt.reflect(settings, company, journal_file, kimi=True)
-    elif start_env.get("ANTHROPIC_BASE_URL") and reflect_env is None:
-        reflection = await selfopt.reflect(settings, company, journal_file, env=start_env, model=start_model)
+        reflection = await selfopt.reflect(settings, company, journal_file, kimi=True, role=role)
+    elif settings.allow_paid_models and start_env.get("ANTHROPIC_BASE_URL") and reflect_env is None:
+        reflection = await selfopt.reflect(settings, company, journal_file, env=start_env, model=start_model, role=role)
     else:
-        reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env)
+        reflection = await selfopt.reflect(settings, company, journal_file, env=reflect_env, role=role)
     if zander and role is not None and str(reflection.get("overrides_md") or "").strip():
         zander.gelernt(str(reflection["overrides_md"]))
 
@@ -625,7 +636,9 @@ async def run_night(company_path: Path, settings: Settings,
         if uploads:
             zander.artefakte(run_id, uploads)
         if role is not None and not role.get("ziele"):
-            zander.ziele(rollen.goals_payload(goals_mod.load_goals(company)))
+            local = goals_mod.active_goals(goals_mod.load_goals(company))
+            if local:
+                zander.ziele(rollen.goals_payload(local))
         rollen.mirror(zander, company)
         zander.heartbeat("bereit", current_task="")
     return run_meta
